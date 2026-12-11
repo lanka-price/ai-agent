@@ -43,6 +43,8 @@ function resolveConfiguredProvider(): { provider: string; model: string } {
 export const app = express();
 
 app.disable("x-powered-by");
+// Nginx on the VM is the public door. Trust one proxy so rate limits see the farmer's IP.
+app.set("trust proxy", 1);
 app.use((req, res, next) => {
   const requestId = typeof req.header("x-request-id") === "string" ? req.header("x-request-id")! : randomUUID();
   res.locals.requestId = requestId;
@@ -113,6 +115,7 @@ function perFeatureRateLimit(limiter: RateLimiter | SupabaseRateLimiter) {
 const QueryBodySchema = z.object({
   message: z.string().trim().min(1).max(8_000),
   sessionId: z.string().max(200).optional(),
+  runId: z.string().regex(/^run_[A-Za-z0-9_-]{6,40}$/).optional(),
   language: z.enum(["en", "si", "ta"]).optional(),
   // Client-supplied context hints only (e.g. "which price card was this asked from"). The
   // backend re-resolves these against the real commodity/market catalog below — it never trusts
@@ -159,7 +162,7 @@ const sessionCache: Map<string, LankaPriceState> = new Map();
 app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimiter), async (req: Request, res: Response) => {
   const startTime = Date.now();
   try {
-    const { message, sessionId, language, context } = QueryBodySchema.parse(req.body);
+    const { message, sessionId, language, context, runId } = QueryBodySchema.parse(req.body);
 
     const existingState = sessionId ? sessionCache.get(sessionId) : undefined;
     const resolvedContext = await resolveQueryContext(context);
@@ -169,6 +172,7 @@ app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimit
     const resultState = await rootGraph.execute(message, {
       sessionId,
       language,
+      runId,
       ...existingState,
       userContext: mergedUserContext,
     });
@@ -499,8 +503,9 @@ app.use((err: unknown, req: Request, res: Response, _next: express.NextFunction)
 
 export function startServer() {
   const port = config.port;
-  return app.listen(port, () => {
-    logger.info(`Lanka Price Express API listening on port ${port}`);
+  const host = process.env.HOST || "127.0.0.1";
+  return app.listen(port, host, () => {
+    logger.info(`Lanka Price Express API listening on ${host}:${port}`);
   });
 }
 

@@ -567,10 +567,34 @@ export class ResearchGraphRunner {
       cleanTopic = targetCropName ? `${targetCropName} Agricultural Market Analysis` : "Sri Lanka Agricultural Research";
     }
 
+    const plan =
+      state.language === "si"
+        ? [
+            "මුලින්ම අපි සොයන්න ඕන දේ ලියා ගත්තා.",
+            "ඊළඟට නිල වෙළඳපොළ මිල බැලුවා.",
+            "ඊට පස්සේ හාර්ටි සහ කෘෂිකර්ම දෙපාර්තමේන්තු නිවේදන බැලුවා.",
+            "දැන් අපි දන්නා දේත්, තහවුරු කරගත නොහැකි දේත් කියනවා.",
+          ]
+        : state.language === "ta"
+          ? [
+              "முதலில் நாம் கண்டுபிடிக்க வேண்டியதை எழுதினோம்.",
+              "அடுத்து அதிகாரப்பூர்வ சந்தை விலையைப் பார்த்தோம்.",
+              "பிறகு ஹார்ட்டி மற்றும் விவசாயத் திணைக்கள அறிவிப்புகளைப் பார்த்தோம்.",
+              "இப்போது உறுதி செய்ததையும், உறுதி செய்ய முடியாததையும் சொல்கிறோம்.",
+            ]
+          : [
+              "First we wrote down what we needed to find out.",
+              "Next we checked the official market price.",
+              "Then we looked at notices from HARTI and the Department of Agriculture.",
+              "Now we say what we know, and what we could not confirm.",
+            ];
+
     const summary =
       state.language === "si"
-        ? `"${cleanTopic}" පිළිබඳ පර්යේෂණ සොයාගැනීම්: විශ්වාසනීය මූලාශ්‍ර ${state.sources.length} ක් මගින් තහවුරු කරන ලද සාධක මත පදනම්ව සාරාංශගත කර ඇත.`
-        : `Research synthesis for "${cleanTopic}" based on ${state.sources.length} authoritative Sri Lankan sources and verified claims.`;
+        ? `"${cleanTopic}" ගැන සොයා බැලීම අවසන්. නිල මූලාශ්‍ර ${state.sources.length} ක් බැලුවා. මිල අංක හදන්නේ නැහැ. නිල වාර්තාවේ තියෙන දේ විතරයි.`
+        : state.language === "ta"
+          ? `"${cleanTopic}" பற்றிய தேடல் முடிந்தது. ${state.sources.length} அதிகாரப்பூர்வ மூலங்களைப் பார்த்தோம். விலையை நாங்களே உருவாக்கவில்லை. அதிகாரப்பூர்வ பதிவில் உள்ளதை மட்டும் சொல்கிறோம்.`
+          : `We finished looking into "${cleanTopic}". We checked ${state.sources.length} official sources. We do not invent a price. We only repeat what the official record says.`;
 
     const findings = verified.claims.map((c) => ({
       claim: c.claimText,
@@ -583,6 +607,7 @@ export class ResearchGraphRunner {
       type: "research",
       language: state.language,
       topic: cleanTopic,
+      plan,
       summary,
       keyFindings: keyFindings.length > 0 ? keyFindings : ["Verified official data retrieved."],
       findings,

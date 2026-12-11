@@ -130,6 +130,7 @@ export const ResearchResponseSchema = z.object({
   type: z.literal("research"),
   language: LanguageSchema,
   topic: z.string(),
+  plan: z.array(z.string().max(300)).max(8).default([]),
   summary: z.string(),
   keyFindings: z.array(z.string()),
   findings: z

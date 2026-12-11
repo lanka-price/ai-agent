@@ -18,8 +18,11 @@ export class GeminiModelProvider extends LangChainStructuredModelProvider {
     if (!config.geminiApiKey) throw new Error("GEMINI_API_KEY is required for MODEL_PROVIDER=google.");
     this.fastModelName = config.fastModel ?? "gemini-3.6-flash";
     this.strongModelName = config.strongModel ?? "gemini-3.6-flash";
-    this.fast = new ChatGoogleGenerativeAI({ apiKey: config.geminiApiKey, model: this.fastModelName, temperature: 0 }) as StructuredChatModel;
-    this.strong = new ChatGoogleGenerativeAI({ apiKey: config.geminiApiKey, model: this.strongModelName, temperature: 0 }) as StructuredChatModel;
+    // maxRetries 0: a daily-quota 429 does not recover on a short backoff. LangChain's default
+    // of 6 retries spends about a minute before the farmer sees anything.
+    const modelOptions = { apiKey: config.geminiApiKey, temperature: 0, maxRetries: 0 };
+    this.fast = new ChatGoogleGenerativeAI({ ...modelOptions, model: this.fastModelName }) as StructuredChatModel;
+    this.strong = new ChatGoogleGenerativeAI({ ...modelOptions, model: this.strongModelName }) as StructuredChatModel;
     this.budget = getProviderCallBudget(this.providerName, this.fastModelName);
   }
 }

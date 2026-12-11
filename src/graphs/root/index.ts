@@ -26,6 +26,61 @@ import { SearchDeduplicator } from "../../search/discovery/provider.js";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { IntentUnderstandingResult } from "../../schemas/intent.js";
 import { isAmbiguousEntityError, buildClarificationResponse } from "../../domain/clarification.js";
+import { publishAgentTasks, PublicTask } from "../../api/agent-progress.js";
+
+/** Longest phrase first, so "green chilli" wins over "chilli". Names match the commodity table. */
+const CROP_MENTIONS: Array<[string, string]> = [
+  ["green chilli", "Green Chilli"],
+  ["green chili", "Green Chilli"],
+  ["big onion", "Big Onion"],
+  ["අමු මිරිස්", "Green Chilli"],
+  ["பச்சை மிளகாய்", "Green Chilli"],
+  ["ලොකු ලූනු", "Big Onion"],
+  ["பெரிய வெங்காயம்", "Big Onion"],
+  ["உருளைக்கிழங்கு", "Potato"],
+  ["கத்தரிக்காய்", "Brinjal"],
+  ["பூசணிக்காய்", "Pumpkin"],
+  ["tomato", "Tomato"],
+  ["තක්කාලි", "Tomato"],
+  ["தக்காளி", "Tomato"],
+  ["beans", "Beans"],
+  ["බෝංචි", "Beans"],
+  ["பீன்ஸ்", "Beans"],
+  ["carrot", "Carrot"],
+  ["කැරට්", "Carrot"],
+  ["கேரட்", "Carrot"],
+  ["cabbage", "Cabbage"],
+  ["ගෝවා", "Cabbage"],
+  ["கோவா", "Cabbage"],
+  ["potato", "Potato"],
+  ["අල", "Potato"],
+  ["brinjal", "Brinjal"],
+  ["eggplant", "Brinjal"],
+  ["වම්බටු", "Brinjal"],
+  ["pumpkin", "Pumpkin"],
+  ["වට්ටක්කා", "Pumpkin"],
+  ["capsicum", "Capsicum"],
+  ["chilli", "Green Chilli"],
+  ["chili", "Green Chilli"],
+  ["මිරිස්", "Green Chilli"],
+  ["மிளகாய்", "Green Chilli"],
+  ["onion", "Big Onion"],
+  ["ලූනු", "Big Onion"],
+  ["ලූණු", "Big Onion"],
+  ["வெங்காயம்", "Big Onion"],
+];
+
+function cropsMentionedIn(message: string): string[] {
+  let remaining = message.toLowerCase();
+  const found: string[] = [];
+  for (const [term, name] of CROP_MENTIONS) {
+    const needle = term.toLowerCase();
+    if (!remaining.includes(needle)) continue;
+    remaining = remaining.replace(needle, " ");
+    if (!found.includes(name)) found.push(name);
+  }
+  return found;
+}
 
 const RootRuntimeAnnotation = Annotation.Root({
   rawMessage: Annotation<string>(),
@@ -34,6 +89,7 @@ const RootRuntimeAnnotation = Annotation.Root({
   route: Annotation<"direct_tool" | "market_subgraph" | "crop_subgraph" | "planner">(),
   understanding: Annotation<IntentUnderstandingResult | undefined>(),
   result: Annotation<LankaPriceState | undefined>(),
+  runId: Annotation<string | undefined>(),
 });
 
 export class RootGraphOrchestrator {
@@ -47,13 +103,55 @@ export class RootGraphOrchestrator {
 
   private buildGraph() {
     const executeRoute = async (state: typeof RootRuntimeAnnotation.State) => ({
-      result: await this.executePipeline(state.cleanMessage, state.existingState, state.understanding),
+      result: await this.executePipeline(state.cleanMessage, state.existingState, state.understanding, state.runId),
     });
     return new StateGraph(RootRuntimeAnnotation)
       .addNode("resolve_context", async (state) => ({ cleanMessage: sanitizeUserInput(state.rawMessage).cleanText }))
-      .addNode("understand_request", async (state) => ({
-        understanding: await this.modelProvider.understandIntent(state.cleanMessage, state.existingState?.userContext),
-      }))
+      .addNode("understand_request", async (state) => {
+        const context = state.existingState?.userContext;
+        const analysis = SemanticTaskPlanner.analyzeMultiIntent(
+          state.cleanMessage,
+          { crops: cropsMentionedIn(state.cleanMessage), markets: [], locations: [] },
+          context
+        );
+        const planned = SemanticTaskPlanner.createTaskDag(analysis, state.cleanMessage, context).tasks;
+        const steps = (readStatus: PublicTask["status"], restStatus: PublicTask["status"]): PublicTask[] => [
+          { id: "read", type: "read_question", goal: "", status: readStatus },
+          ...planned.map((task) => ({ id: task.id, type: task.type, goal: task.goal, status: restStatus })),
+        ];
+        publishAgentTasks(state.runId, steps("running", "pending"));
+        try {
+          const understanding = await this.modelProvider.understandIntent(state.cleanMessage, context);
+          publishAgentTasks(state.runId, steps("complete", "pending"));
+          return { understanding };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const busy =
+            (err as { code?: string }).code === "AI_CAPACITY_TEMPORARILY_UNAVAILABLE" ||
+            message.includes("429") ||
+            message.includes("quota") ||
+            message.includes("RESOURCE_EXHAUSTED");
+          const language = state.existingState?.language;
+          if (busy && analysis.primaryIntent === "PRICE_LOOKUP") {
+            const understanding: IntentUnderstandingResult = {
+              intent: "PRICE_LOOKUP",
+              confidence: typeof analysis.confidence === "number" ? analysis.confidence : analysis.confidence.primary,
+              language: language === "si" || language === "ta" ? language : "en",
+              entities: {
+                crops: analysis.entities.crops,
+                markets: analysis.entities.markets,
+                locations: analysis.entities.locations,
+                timeRange: analysis.entities.timeRange,
+              },
+              reasoning: "Official price record used because the language model is busy.",
+            };
+            publishAgentTasks(state.runId, steps("complete", "pending"));
+            return { understanding };
+          }
+          publishAgentTasks(state.runId, steps("failed", "pending"));
+          throw err;
+        }
+      })
       .addNode("complexity_gate", async (state) => {
         const intent = state.understanding?.intent;
         const route = intent === "CROP_INVESTIGATION" ? "crop_subgraph"
@@ -96,10 +194,38 @@ export class RootGraphOrchestrator {
       .compile();
   }
 
-  public async execute(rawMessage: string, existingState?: Partial<LankaPriceState>): Promise<LankaPriceState> {
-    const output = await this.compiledGraph.invoke({ rawMessage, existingState });
+  public async execute(rawMessage: string, existingState?: Partial<LankaPriceState> & { runId?: string }): Promise<LankaPriceState> {
+    const { runId, ...state } = existingState ?? {};
+    const output = await this.compiledGraph.invoke({ rawMessage, existingState: state, runId });
     if (!output.result) throw new Error("Root LangGraph did not produce a result.");
     return output.result;
+  }
+
+  private snapshot(tasks: PlannedTask[]): PublicTask[] {
+    return tasks.map((task) => ({
+      id: task.id,
+      type: task.type,
+      goal: task.goal,
+      status: task.status,
+    }));
+  }
+
+  /** Shows the planner's real tasks, then marks them finished when the work returns. */
+  private async finishTracked(
+    runId: string | undefined,
+    tasks: PlannedTask[],
+    run: () => Promise<LankaPriceState>
+  ): Promise<LankaPriceState> {
+    const shown = tasks.map((task, index) => ({ ...task, status: index === 0 ? "running" as const : "pending" as const }));
+    publishAgentTasks(runId, this.snapshot(shown));
+    try {
+      const result = await run();
+      publishAgentTasks(runId, this.snapshot(shown.map((task) => ({ ...task, status: "complete" as const }))));
+      return result;
+    } catch (err) {
+      publishAgentTasks(runId, this.snapshot(shown.map((task) => ({ ...task, status: "failed" as const }))));
+      throw err;
+    }
   }
 
   /**
@@ -107,7 +233,7 @@ export class RootGraphOrchestrator {
    * V5 Upgrade: Deterministic complexity gating, fast-path for simple queries,
    * dependency DAG execution for compound requests, and dynamic replanning.
    */
-  private async executePipeline(rawMessage: string, existingState?: Partial<LankaPriceState>, precomputedUnderstanding?: IntentUnderstandingResult): Promise<LankaPriceState> {
+  private async executePipeline(rawMessage: string, existingState?: Partial<LankaPriceState>, precomputedUnderstanding?: IntentUnderstandingResult, runId?: string): Promise<LankaPriceState> {
     // 0. Security Sanitization
     const sanitized = sanitizeUserInput(rawMessage);
 
@@ -160,10 +286,13 @@ export class RootGraphOrchestrator {
       timeRange: multiIntentAnalysis.entities.timeRange || baseState.entities.timeRange,
     };
 
+    const taskDag = SemanticTaskPlanner.createTaskDag(multiIntentAnalysis, baseState.userMessage, userContext);
+
     // Fast-Path & Specialized Subgraph Direct Execution:
-    // If request does not require multi-intent complex planning, route directly to specialized runner
+    // If request does not require multi-intent complex planning, route directly to specialized runner.
+    // The same task list is shown to the farmer and checked off when that runner finishes.
     if (!multiIntentAnalysis.requiresComplexPlanner && baseState.intent === "PRICE_LOOKUP") {
-      return this.runWithAmbiguityHandling(baseState, () => this.executeFastPathPriceLookup(baseState));
+      return this.finishTracked(runId, taskDag.tasks, () => this.runWithAmbiguityHandling(baseState, () => this.executeFastPathPriceLookup(baseState)));
     }
 
     if (
@@ -173,7 +302,7 @@ export class RootGraphOrchestrator {
         (baseState.intent as any) === "MARKET_TREND" ||
         baseState.intent === "MARKET_COMPARISON")
     ) {
-      return this.runWithAmbiguityHandling(baseState, () => this.marketRunner.run(baseState));
+      return this.finishTracked(runId, taskDag.tasks, () => this.runWithAmbiguityHandling(baseState, () => this.marketRunner.run(baseState)));
     }
 
     if (
@@ -183,19 +312,18 @@ export class RootGraphOrchestrator {
         baseState.intent === "MARKET_RESEARCH" ||
         baseState.intent === "NEWS_RESEARCH")
     ) {
-      return this.researchRunner.run(baseState);
+      return this.finishTracked(runId, taskDag.tasks, () => this.researchRunner.run(baseState));
     }
 
     if (!multiIntentAnalysis.requiresComplexPlanner && baseState.intent === "AGRICULTURE_LEARNING") {
-      return this.lessonRunner.run(baseState);
+      return this.finishTracked(runId, taskDag.tasks, () => this.lessonRunner.run(baseState));
     }
 
     if (!multiIntentAnalysis.requiresComplexPlanner && baseState.intent === "CROP_INVESTIGATION") {
-      return this.cropRunner.run(baseState);
+      return this.finishTracked(runId, taskDag.tasks, () => this.cropRunner.run(baseState));
     }
 
     // 3. Complex Path: Task DAG Planning & Dynamic Execution
-    const taskDag = SemanticTaskPlanner.createTaskDag(multiIntentAnalysis, baseState.userMessage, userContext);
     baseState.taskDag = taskDag;
     baseState.plan = {
       objective: `Execute dependency-aware plan for: ${baseState.userMessage}`,
@@ -206,6 +334,7 @@ export class RootGraphOrchestrator {
       needsWeather: taskDag.tasks.some((t) => t.type === "weather_lookup"),
       needsCropInvestigation: taskDag.tasks.some((t) => t.type === "crop_investigation"),
     };
+    publishAgentTasks(runId, this.snapshot(taskDag.tasks));
 
     // Execute Task DAG by parallel batches
     const compositeSections: CompositeSection[] = [];
@@ -226,9 +355,11 @@ export class RootGraphOrchestrator {
       // Parallel execution of independent tasks in this batch
       const taskPromises = tasksToRun.map(async (task) => {
         task.status = "running";
+        publishAgentTasks(runId, this.snapshot(taskDag.tasks));
         try {
           const result = await this.executeSingleTask(task, baseState, userContext, toolResultCache);
           task.status = "complete";
+          publishAgentTasks(runId, this.snapshot(taskDag.tasks));
           task.output = result;
           completedTaskIds.add(task.id);
 
@@ -250,6 +381,7 @@ export class RootGraphOrchestrator {
           return { task, result };
         } catch (err: any) {
           task.status = "failed";
+          publishAgentTasks(runId, this.snapshot(taskDag.tasks));
           task.error = err.message;
           completedTaskIds.add(task.id);
           return { task, result: { error: err.message }, ambiguityError: isAmbiguousEntityError(err) ? err : undefined };
@@ -266,6 +398,7 @@ export class RootGraphOrchestrator {
       const ambiguous = batchResults.find((r) => r.ambiguityError);
       if (ambiguous?.ambiguityError) {
         baseState.response = buildClarificationResponse(ambiguous.ambiguityError, baseState.language as "en" | "si" | "ta");
+        publishAgentTasks(runId, this.snapshot(taskDag.tasks));
         return baseState;
       }
 
@@ -344,6 +477,7 @@ export class RootGraphOrchestrator {
     // 5. Final Response Assembly
     // If single intent had specialized runner response (e.g. pure research or pure market trend):
     if (compositeSections.length <= 1 && baseState.response) {
+      publishAgentTasks(runId, this.snapshot(taskDag.tasks.map((task) => ({ ...task, status: task.status === "failed" ? "failed" : "complete" }))));
       return baseState;
     }
 
@@ -371,6 +505,7 @@ export class RootGraphOrchestrator {
     };
 
     baseState.response = compositeResponse;
+    publishAgentTasks(runId, this.snapshot(taskDag.tasks.map((task) => ({ ...task, status: task.status === "failed" ? "failed" : "complete" }))));
     return baseState;
   }
 
