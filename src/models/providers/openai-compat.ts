@@ -20,7 +20,7 @@ import { StructuredChatModel } from "./base.js";
  * default method LangChain already used for Gemini and for older OpenAI models.
  */
 export class OpenAICompatStructuredModel implements StructuredChatModel {
-  constructor(private readonly model: ChatOpenAI) {}
+  constructor(readonly model: ChatOpenAI) {}
 
   withStructuredOutput<T>(schema: z.ZodType<T>): { invoke(input: unknown): Promise<T> } {
     return this.model.withStructuredOutput(schema, { method: "functionCalling" }) as {

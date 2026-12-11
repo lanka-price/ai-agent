@@ -12,6 +12,7 @@ export class GeminiModelProvider extends LangChainStructuredModelProvider {
   protected readonly fast: StructuredChatModel;
   protected readonly strong: StructuredChatModel;
   protected readonly budget: ProviderCallBudget;
+  private readonly rawFast: ChatGoogleGenerativeAI;
 
   constructor() {
     super();
@@ -21,8 +22,13 @@ export class GeminiModelProvider extends LangChainStructuredModelProvider {
     // maxRetries 0: a daily-quota 429 does not recover on a short backoff. LangChain's default
     // of 6 retries spends about a minute before the farmer sees anything.
     const modelOptions = { apiKey: config.geminiApiKey, temperature: 0, maxRetries: 0 };
-    this.fast = new ChatGoogleGenerativeAI({ ...modelOptions, model: this.fastModelName }) as StructuredChatModel;
+    this.rawFast = new ChatGoogleGenerativeAI({ ...modelOptions, model: this.fastModelName });
+    this.fast = this.rawFast as StructuredChatModel;
     this.strong = new ChatGoogleGenerativeAI({ ...modelOptions, model: this.strongModelName }) as StructuredChatModel;
     this.budget = getProviderCallBudget(this.providerName, this.fastModelName);
+  }
+
+  public toolCallingModel(): ChatGoogleGenerativeAI {
+    return this.rawFast;
   }
 }

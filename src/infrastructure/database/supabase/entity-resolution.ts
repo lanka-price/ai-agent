@@ -5,34 +5,58 @@ export interface NamedEntity {
   name: string;
 }
 
-const COMMODITY_ALIASES: Record<string, string> = {
+export const COMMODITY_ALIASES: Record<string, string> = {
   tomato: "Tomato",
   "තක්කාලි": "Tomato",
   "தக்காளி": "Tomato",
   chilli: "Green Chilli",
   chili: "Green Chilli",
   "green chilli": "Green Chilli",
+  "green chili": "Green Chilli",
   "chilli green": "Green Chilli",
   "අමු මිරිස්": "Green Chilli",
   "பச்சை மிளகாய்": "Green Chilli",
   "big onion": "Big Onion",
+  onion: "Big Onion",
   "onion big": "Big Onion",
   "ලොකු ලූනු": "Big Onion",
+  "ලූනු": "Big Onion",
   "பெரிய வெங்காயம்": "Big Onion",
   potato: "Potato",
   "අල": "Potato",
   "உருளைக்கிழங்கு": "Potato",
+  beans: "Beans",
+  "බෝංචි": "Beans",
+  "பீன்ஸ்": "Beans",
+  carrot: "Carrot",
+  "කැරට්": "Carrot",
+  "கேரட்": "Carrot",
+  cabbage: "Cabbage",
+  "ගෝවා": "Cabbage",
+  "கோவா": "Cabbage",
+  brinjal: "Brinjal",
+  eggplant: "Brinjal",
+  "වම්බටු": "Brinjal",
+  "கத்தரிக்காய்": "Brinjal",
+  pumpkin: "Pumpkin",
+  "වට්ටක්කා": "Pumpkin",
+  "பூசணி": "Pumpkin",
+  capsicum: "Capsicum",
 };
 
-const MARKET_ALIASES: Record<string, string> = {
+export const MARKET_ALIASES: Record<string, string> = {
+  dambulla: "Dambulla",
   "dambulla dec": "Dambulla",
   "දඹුල්ල": "Dambulla",
   "தம்புள்ளை": "Dambulla",
+  pettah: "Pettah",
   "pettah wh": "Pettah",
   "pettah wholesale market": "Pettah",
   "පිටකොටුව": "Pettah",
   "கொழும்பு மொத்த சந்தை": "Pettah",
+  meegoda: "Meegoda",
   "meegoda dec": "Meegoda",
+  keppetipola: "Keppetipola",
   "keppetipola dec": "Keppetipola",
 };
 

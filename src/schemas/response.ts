@@ -193,6 +193,14 @@ export const AnswerResponseSchema = z.object({
   verifiedClaims: z.array(ClaimSchema).default([]),
   sources: z.array(SourceDocumentSchema).default([]),
   actions: z.array(UIActionSchema).default([]),
+  evidence: z.array(z.object({
+    id: z.string(),
+    source: z.string().optional(),
+    note: z.string(),
+  })).optional(),
+  limitations: z.array(z.string()).optional(),
+  usedTools: z.array(z.string()).optional(),
+  dataFreshness: z.string().optional(),
 });
 
 export const SourceListResponseSchema = z.object({

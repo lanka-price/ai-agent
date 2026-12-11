@@ -1,7 +1,6 @@
 /**
- * Planting and harvest questions are not price lookups. The phone often opens
- * Ask from a tomato card, and that context must not turn "what should I grow
- * in Badulla" into a wholesale tomato quote.
+ * Not used by POST /api/ai/query. The farmer path plans with tools.
+ * This file remains only because the older root graph still imports it.
  */
 
 const CULTIVATION =

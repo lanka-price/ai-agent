@@ -1,0 +1,129 @@
+import { z } from "zod";
+import type { StructuredResponse } from "../../schemas/response.js";
+import type { Claim } from "../../schemas/claim.js";
+import type { Intent } from "../../schemas/intent.js";
+
+export const ToolStatusSchema = z.enum(["OK", "NO_DATA", "AMBIGUOUS", "UNAVAILABLE", "NEEDS_USER", "ERROR"]);
+export type ToolStatus = z.infer<typeof ToolStatusSchema>;
+
+export interface ToolEnvelope<T = unknown> {
+  status: ToolStatus;
+  data?: T;
+  evidenceRefs?: string[];
+  warnings?: string[];
+  nextActions?: string[];
+  meta: { tool: string; latencyMs: number; cacheHit?: boolean };
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export type FarmerMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string; toolCalls: ToolCall[] }
+  | { role: "tool"; toolCallId: string; name: string; content: string };
+
+export interface ToolExecutionRecord {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+  envelope: ToolEnvelope;
+}
+
+export interface FarmerBudgets {
+  maxIterations: number;
+  maxToolCalls: number;
+  maxWebSearches: number;
+  maxFetchedSources: number;
+  maxEvidenceBlocks: number;
+  maxRuntimeMs: number;
+}
+
+export const DEFAULT_BUDGETS: FarmerBudgets = {
+  maxIterations: 6,
+  maxToolCalls: 8,
+  maxWebSearches: 2,
+  maxFetchedSources: 3,
+  maxEvidenceBlocks: 6,
+  maxRuntimeMs: 45_000,
+};
+
+export interface ScreenContext {
+  commodityName?: string;
+  marketName?: string;
+}
+
+export interface FarmerInput {
+  message: string;
+  language?: "en" | "si" | "ta";
+  runId?: string;
+  sessionId?: string;
+  screen?: ScreenContext;
+}
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  estimated: boolean;
+}
+
+export interface FarmerOutput {
+  requestId: string;
+  sessionId?: string;
+  intent: Intent;
+  language: "en" | "si" | "ta";
+  response: StructuredResponse;
+  claims: Claim[];
+  evidenceCount: number;
+  sourceCount: number;
+  toolTrace: string[];
+  /** How many tool results the model could see at each decision. Proves later calls follow earlier results. */
+  decideToolCounts: number[];
+  usage: TokenUsage;
+}
+
+export interface ModelDecision {
+  text: string;
+  toolCalls: ToolCall[];
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+export interface ToolCallingChat {
+  decide(input: { messages: FarmerMessage[]; tools: FarmerToolSpec[] }): Promise<ModelDecision>;
+}
+
+export interface FarmerToolSpec {
+  name: string;
+  group: CapabilityGroup;
+  description: string;
+  schema: z.ZodObject<z.ZodRawShape>;
+}
+
+export const CAPABILITY_GROUPS = ["MARKET", "WEATHER", "CROP", "RESEARCH", "LEARNING"] as const;
+export type CapabilityGroup = (typeof CAPABILITY_GROUPS)[number];
+
+export interface ToolContext {
+  prior: ToolExecutionRecord[];
+  language: "en" | "si" | "ta";
+  budgets: FarmerBudgets;
+  webSearches: number;
+  fetches: number;
+}
+
+export interface FarmerTools {
+  call(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolEnvelope>;
+}
+
+export interface FarmerDeps {
+  chat: ToolCallingChat;
+  tools: FarmerTools;
+  /** Model-driven. Restricts which tool groups are visible. It does not choose the answer. */
+  selectCapabilities?: (message: string) => Promise<CapabilityGroup[]>;
+  budgets?: FarmerBudgets;
+  now?: () => number;
+}

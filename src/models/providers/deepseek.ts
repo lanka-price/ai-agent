@@ -48,25 +48,27 @@ export class DeepSeekModelProvider extends LangChainStructuredModelProvider {
   protected readonly fast: StructuredChatModel;
   protected readonly strong: StructuredChatModel;
   protected readonly budget: ProviderCallBudget;
+  private readonly rawFast: ChatOpenAI;
 
   constructor() {
     super();
     if (!config.deepseekApiKey) throw new Error("DEEPSEEK_API_KEY is required for MODEL_PROVIDER=deepseek.");
     this.fastModelName = config.fastModel ?? "deepseek-flash";
     this.strongModelName = config.strongModel ?? "deepseek-flash";
-    this.fast = new OpenAICompatStructuredModel(
-      new ChatOpenAI({
-        apiKey: config.deepseekApiKey,
-        model: this.fastModelName,
-        temperature: 0,
-        configuration: { baseURL: config.deepseekBaseUrl },
-        modelKwargs: { thinking: { type: "disabled" } },
-      })
-    );
+    this.rawFast = new ChatOpenAI({
+      apiKey: config.deepseekApiKey,
+      model: this.fastModelName,
+      temperature: 0,
+      maxRetries: 0,
+      configuration: { baseURL: config.deepseekBaseUrl },
+      modelKwargs: { thinking: { type: "disabled" } },
+    });
+    this.fast = new OpenAICompatStructuredModel(this.rawFast);
     this.strong = new OpenAICompatStructuredModel(
       new ChatOpenAI({
         apiKey: config.deepseekApiKey,
         model: this.strongModelName,
+        maxRetries: 0,
         configuration: { baseURL: config.deepseekBaseUrl },
         // Thinking mode disabled — incompatible with forced tool_choice, confirmed live (see the
         // class doc comment above). Temperature intentionally omitted (unsupported either way).
@@ -74,5 +76,9 @@ export class DeepSeekModelProvider extends LangChainStructuredModelProvider {
       })
     );
     this.budget = getProviderCallBudget(this.providerName, this.fastModelName);
+  }
+
+  public toolCallingModel(): ChatOpenAI {
+    return this.rawFast;
   }
 }

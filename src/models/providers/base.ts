@@ -19,6 +19,11 @@ export interface StructuredChatModel {
   withStructuredOutput<T>(schema: z.ZodType<T>): { invoke(input: unknown): Promise<T> };
 }
 
+/** The raw chat model, with provider tool-calling. The farmer loop binds tools itself. */
+export interface BindableChatModel {
+  bindTools(tools: unknown[]): { invoke(input: unknown): Promise<unknown> };
+}
+
 /**
  * Shared LangChain-based structured-output logic, independent of which provider backs `fast`/
  * `strong`. Every real provider (Gemini, OpenAI, DeepSeek) implements the same seven model-facing
@@ -41,6 +46,13 @@ export abstract class LangChainStructuredModelProvider implements IModelProvider
   protected abstract readonly fast: StructuredChatModel;
   protected abstract readonly strong: StructuredChatModel;
   protected abstract readonly budget: ProviderCallBudget;
+
+  /** Chat model used for the farmer tool loop. Not the structured-output wrapper. */
+  public abstract toolCallingModel(): BindableChatModel;
+
+  public toolBudget(): ProviderCallBudget {
+    return this.budget;
+  }
 
   protected prompt(task: string, payload: unknown): string {
     return `You are the semantic reasoning layer for a Sri Lankan agriculture system. ${task}\nReturn only schema-valid facts. Never invent database values, sources, weather, diagnoses, or causal evidence. Unknowns must remain explicit.\nINPUT:\n${JSON.stringify(payload)}`;

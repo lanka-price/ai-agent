@@ -1,0 +1,109 @@
+import { z } from "zod";
+import type { CapabilityGroup, FarmerToolSpec } from "./types.js";
+
+const commodity = z.string().min(2).describe("Crop the farmer asked about. Use the open card only when screenContextApplies is true.");
+const market = z.string().min(2).describe("Market the farmer named, or the open card market when screenContextApplies is true.");
+
+export const toolCatalog: FarmerToolSpec[] = [
+  {
+    name: "get_current_price",
+    group: "MARKET",
+    description: "Official observed wholesale price for one crop at one market. Use when the answer needs a rupee figure. Never estimate a price. Returned money is true only for the commodity, market, and date in the result. If the crop or market is ambiguous, the result says so.",
+    schema: z.object({ commodity, market: market.optional() }),
+  },
+  {
+    name: "get_price_history",
+    group: "MARKET",
+    description: "Observed price series. Use to see whether a price rose or fell. The direction and percentages in the result are calculated from recorded rows. Do not use this for planting advice.",
+    schema: z.object({ commodity, market: market.optional(), days: z.number().int().min(7).max(365).default(30) }),
+  },
+  {
+    name: "compare_markets",
+    group: "MARKET",
+    description: "Compare the latest observed price of one crop across named markets. Do not use for a single-market question.",
+    schema: z.object({ commodity, markets: z.array(z.string().min(2)).min(2).max(6) }),
+  },
+  {
+    name: "compare_periods",
+    group: "MARKET",
+    description: "Compare two observed windows for one crop at one market. The percentage is calculated by the server.",
+    schema: z.object({
+      commodity,
+      market,
+      recentDays: z.number().int().min(7).max(180).default(30),
+      earlierDays: z.number().int().min(7).max(180).default(30),
+    }),
+  },
+  {
+    name: "get_market_statistics",
+    group: "MARKET",
+    description: "Where today's observed price sits against earlier same-month records. Use after a history result shows a move, when the farmer asks if a price is high or unusual.",
+    schema: z.object({ commodity, market: market.optional() }),
+  },
+  {
+    name: "get_data_coverage",
+    group: "MARKET",
+    description: "Earliest and latest dates for which this crop has observed prices. Use when a history request might be outside the records.",
+    schema: z.object({ commodity }),
+  },
+  {
+    name: "get_weather_data",
+    group: "WEATHER",
+    description: "Observed weather for a place. If status is UNAVAILABLE, say weather is not available. Do not invent rainfall, and do not replace it with a season guess.",
+    schema: z.object({ location: z.string().min(2) }),
+  },
+  {
+    name: "search_rag",
+    group: "RESEARCH",
+    description: "Search ingested official bulletins. Use for causes, policy, and cultivation guidance already in the archive. If status is NO_DATA, choose discover_sources. Do not treat an empty archive as proof that nothing is known.",
+    schema: z.object({ query: z.string().min(3).max(300) }),
+  },
+  {
+    name: "discover_sources",
+    group: "RESEARCH",
+    description: "Find source candidates. Returns titles, urls, and scores only. It does not return page text. Call inspect_source for a candidate you need to read. Set freshnessMatters true only when the question depends on recent events.",
+    schema: z.object({
+      query: z.string().min(3).max(300),
+      freshnessMatters: z.boolean().default(false),
+    }),
+  },
+  {
+    name: "inspect_source",
+    group: "RESEARCH",
+    description: "Read one discovered source. Returns a few relevant blocks, never the raw page. Use the url from discover_sources.",
+    schema: z.object({ url: z.string().url(), query: z.string().min(3).max(300) }),
+  },
+  {
+    name: "investigate_crop_problem",
+    group: "CROP",
+    description: "Hand a pest, disease, or symptom description to the crop investigation workflow. Use when the farmer describes what is wrong with a plant. Do not answer with a pesticide dose yourself.",
+    schema: z.object({
+      crop: z.string().min(2).optional(),
+      problem: z.string().min(3).max(2000),
+    }),
+  },
+  {
+    name: "get_agriculture_lesson_evidence",
+    group: "LEARNING",
+    description: "Retrieve archived guidance for a farming topic the farmer asked to learn. Returns evidence blocks, not a lesson script. If NO_DATA, call discover_sources. Do not recycle an unrelated crop lesson.",
+    schema: z.object({ topic: z.string().min(3).max(300) }),
+  },
+];
+
+export function toolsFor(groups: CapabilityGroup[]): FarmerToolSpec[] {
+  if (groups.length === 0) return toolCatalog;
+  const wanted = new Set(groups);
+  return toolCatalog.filter((tool) => wanted.has(tool.group));
+}
+
+export function schemaCharacters(tools: FarmerToolSpec[]): number {
+  return JSON.stringify(tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    shape: Object.keys(tool.schema.shape),
+  }))).length;
+}
+
+export function toolByName(name: string): FarmerToolSpec | undefined {
+  return toolCatalog.find((tool) => tool.name === name);
+}

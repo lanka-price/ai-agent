@@ -2,7 +2,7 @@ import express, { Request, Response } from "express";
 import cors from "cors";
 import { config } from "../config/index.js";
 import { logger } from "../observability/logger.js";
-import { rootGraph } from "../graphs/root/index.js";
+import { handleFarmerQuery } from "../graphs/farmer/runtime.js";
 import { CropInvestigationGraphRunner } from "../graphs/crop/index.js";
 import { ResearchGraphRunner } from "../graphs/research/index.js";
 import { sseManager } from "./sse.js";
@@ -164,43 +164,38 @@ app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimit
   try {
     const { message, sessionId, language, context, runId } = QueryBodySchema.parse(req.body);
 
-    const existingState = sessionId ? sessionCache.get(sessionId) : undefined;
     const resolvedContext = await resolveQueryContext(context);
-    const mergedUserContext = { crops: [] as string[], ...existingState?.userContext };
-    if (resolvedContext.selectedProduct) mergedUserContext.selectedProduct = resolvedContext.selectedProduct;
-    if (resolvedContext.selectedMarket) mergedUserContext.selectedMarket = resolvedContext.selectedMarket;
-    const resultState = await rootGraph.execute(message, {
+    const output = await handleFarmerQuery({
+      message,
       sessionId,
       language,
       runId,
-      ...existingState,
-      userContext: mergedUserContext,
+      screen: {
+        commodityName: resolvedContext.selectedProduct,
+        marketName: resolvedContext.selectedMarket,
+      },
     });
-
-    if (resultState.sessionId) {
-      sessionCache.set(resultState.sessionId, resultState);
-    }
-
     logger.info(
       {
-        requestId: resultState.requestId,
+        requestId: output.requestId,
         userId: req.user?.id,
         durationMs: Date.now() - startTime,
-        intent: resultState.intent,
-        sessionId: resultState.sessionId,
+        intent: output.intent,
+        sessionId: output.sessionId,
+        tools: output.toolTrace,
       },
       "Executed /api/ai/query"
     );
 
     res.json({
-      requestId: resultState.requestId,
-      sessionId: resultState.sessionId,
-      intent: resultState.intent,
-      language: resultState.language,
-      response: resultState.response,
-      claims: resultState.claims,
-      evidenceCount: resultState.evidence.length,
-      sourceCount: resultState.sources.length,
+      requestId: output.requestId,
+      sessionId: output.sessionId,
+      intent: output.intent,
+      language: output.language,
+      response: output.response,
+      claims: output.claims,
+      evidenceCount: output.evidenceCount,
+      sourceCount: output.sourceCount,
     });
   } catch (err: any) {
     logger.error({ requestId: res.locals.requestId, userId: req.user?.id, error: err.message }, "Error in /api/ai/query");

@@ -13,14 +13,20 @@ export class OpenAIModelProvider extends LangChainStructuredModelProvider {
   protected readonly fast: StructuredChatModel;
   protected readonly strong: StructuredChatModel;
   protected readonly budget: ProviderCallBudget;
+  private readonly rawFast: ChatOpenAI;
 
   constructor() {
     super();
     if (!config.openaiApiKey) throw new Error("OPENAI_API_KEY is required for MODEL_PROVIDER=openai.");
     this.fastModelName = config.fastModel ?? "gpt-4.1-mini";
     this.strongModelName = config.strongModel ?? "gpt-4.1";
-    this.fast = new OpenAICompatStructuredModel(new ChatOpenAI({ apiKey: config.openaiApiKey, model: this.fastModelName, temperature: 0 }));
-    this.strong = new OpenAICompatStructuredModel(new ChatOpenAI({ apiKey: config.openaiApiKey, model: this.strongModelName, temperature: 0 }));
+    this.rawFast = new ChatOpenAI({ apiKey: config.openaiApiKey, model: this.fastModelName, temperature: 0, maxRetries: 0 });
+    this.fast = new OpenAICompatStructuredModel(this.rawFast);
+    this.strong = new OpenAICompatStructuredModel(new ChatOpenAI({ apiKey: config.openaiApiKey, model: this.strongModelName, temperature: 0, maxRetries: 0 }));
     this.budget = getProviderCallBudget(this.providerName, this.fastModelName);
+  }
+
+  public toolCallingModel(): ChatOpenAI {
+    return this.rawFast;
   }
 }
