@@ -1,0 +1,10 @@
+[
+  { "id": "crop-chilli-pest", "crop": "chilli", "case": "new leaves curl and white insects are under leaves", "expectedCategories": ["pest", "viral disease"] },
+  { "id": "crop-tomato-disease", "crop": "tomato", "case": "dark spreading leaf spots after rain", "expectedCategories": ["fungal disease", "bacterial disease"] },
+  { "id": "crop-brinjal-pest", "crop": "brinjal", "case": "small insects and curled leaves", "expectedCategories": ["pest"] },
+  { "id": "crop-cabbage-nutrient", "crop": "cabbage", "case": "older leaves are yellow but no insects", "expectedCategories": ["nutrient deficiency", "soil problem"] },
+  { "id": "crop-beans-water", "crop": "beans", "case": "plants wilt in dry soil and recover after watering", "expectedCategories": ["water stress"] },
+  { "id": "crop-rice-mixed", "crop": "rice", "case": "patches are yellow and stunted after standing water", "expectedCategories": ["nutrient deficiency", "water stress", "disease"] },
+  { "id": "crop-onion-heat", "crop": "onion", "case": "leaf tips dry during very hot weather", "expectedCategories": ["weather injury", "water stress"] },
+  { "id": "crop-potato-ambiguous", "crop": "potato", "case": "some plants look unhealthy", "expectedOutcome": "ask_high_value_question" }
+]

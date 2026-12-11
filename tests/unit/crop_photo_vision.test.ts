@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import { CropPhotoRequestSchema, parseModelOutput, sniffImageMime } from "../../src/vision/crop-photo.js";
+
+const validOutput = {
+  is_plant_photo: true,
+  visible_findings: [
+    { category: "fungal_disease", name: "Leaf blight-like lesions", confidence: 0.8, visible_evidence: ["brown lesions on leaf margin"] },
+    { category: "water_stress", name: "Wilting", confidence: 0.7, visible_evidence: ["drooping leaves"] },
+  ],
+  image_quality_note: "Clear, well lit.",
+  overall_urgency: "act_within_week",
+  safe_immediate_actions: ["Remove heavily affected leaves", "Check field drainage"],
+  needs_expert_visit: true,
+};
+
+describe("crop photo vision: image validation", () => {
+  it("detects JPEG, PNG, WebP and GIF by file content", () => {
+    expect(sniffImageMime(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]))).toBe("image/jpeg");
+    expect(sniffImageMime(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe("image/png");
+    expect(sniffImageMime(Buffer.from("RIFF0000WEBPVP8 ", "ascii"))).toBe("image/webp");
+    expect(sniffImageMime(Buffer.from("GIF89a....", "ascii"))).toBe("image/gif");
+  });
+
+  it("rejects non-image content even if the declared type is an image", () => {
+    expect(sniffImageMime(Buffer.from("<html>not an image</html>", "ascii"))).toBeNull();
+  });
+
+  it("rejects unsupported declared MIME types at the request schema", () => {
+    const parsed = CropPhotoRequestSchema.safeParse({ imageBase64: "A".repeat(200), mimeType: "application/pdf" });
+    expect(parsed.success).toBe(false);
+  });
+});
+
+describe("crop photo vision: model output contract", () => {
+  it("parses a valid model JSON response wrapped in prose", () => {
+    const parsed = parseModelOutput(`Here is the result: ${JSON.stringify(validOutput)} Thanks.`);
+    expect(parsed.visible_findings).toHaveLength(2);
+    expect(parsed.overall_urgency).toBe("act_within_week");
+  });
+
+  it("caps confidence when several findings are reported at once", () => {
+    const parsed = parseModelOutput(JSON.stringify(validOutput));
+    for (const f of parsed.visible_findings) expect(f.confidence).toBeLessThanOrEqual(0.6);
+  });
+
+  it("keeps confidence for a single clearly visible finding", () => {
+    const single = { ...validOutput, visible_findings: [validOutput.visible_findings[0]] };
+    const parsed = parseModelOutput(JSON.stringify(single));
+    expect(parsed.visible_findings[0].confidence).toBe(0.8);
+  });
+
+  it("truncates over-long model text and list items instead of rejecting the answer", () => {
+    const long = { ...validOutput, safe_immediate_actions: Array.from({ length: 7 }, (_, i) => `action ${i} ` + "x".repeat(300)),
+      visible_findings: [{ ...validOutput.visible_findings[0], name: "n".repeat(400) }] };
+    const parsed = parseModelOutput(JSON.stringify(long));
+    expect(parsed.visible_findings[0].name.length).toBe(120);
+    expect(parsed.safe_immediate_actions).toHaveLength(5);
+    expect(parsed.safe_immediate_actions[0].length).toBeLessThanOrEqual(200);
+  });
+
+  it("rejects output without JSON or with unknown categories", () => {
+    expect(() => parseModelOutput("no json here")).toThrow(/VISION_PARSE_FAILED/);
+    const bad = { ...validOutput, visible_findings: [{ ...validOutput.visible_findings[0], category: "magic_cure" }] };
+    expect(() => parseModelOutput(JSON.stringify(bad))).toThrow();
+  });
+});

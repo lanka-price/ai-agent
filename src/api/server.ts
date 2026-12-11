@@ -1,0 +1,509 @@
+import express, { Request, Response } from "express";
+import cors from "cors";
+import { config } from "../config/index.js";
+import { logger } from "../observability/logger.js";
+import { rootGraph } from "../graphs/root/index.js";
+import { CropInvestigationGraphRunner } from "../graphs/crop/index.js";
+import { ResearchGraphRunner } from "../graphs/research/index.js";
+import { sseManager } from "./sse.js";
+import { inngest, ingestionFunctions } from "../ingestion/inngest/index.js";
+import { serve } from "inngest/express";
+import { LankaPriceState, LankaPriceStateSchema } from "../schemas/state.js";
+import { createLankaPriceMcpServer } from "../mcp/official.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { getSupabasePublicClient } from "../infrastructure/database/supabase/client.js";
+import { getVectorStore } from "../infrastructure/vector/index.js";
+import { embeddingProviderHealth } from "../infrastructure/embeddings/provider.js";
+import { CropSessionRepository } from "../infrastructure/checkpoints/crop-session-repository.js";
+import { StaleSessionVersionError } from "../domain/crop/types.js";
+import { StructuredOutputFailureError } from "../models/structured-output.js";
+import { SupabaseSourceStorage } from "../infrastructure/storage/source-storage.js";
+import { getWeatherProvider } from "../infrastructure/weather/provider.js";
+import { requireSupabaseUser, resolveOptionalUser } from "./auth.js";
+import { InMemoryRateLimiter, RateLimiter } from "./rate-limiter.js";
+import { SupabaseRateLimiter } from "./distributed-store.js";
+import { commodityRepository, marketRepository } from "../infrastructure/database/repositories.js";
+import { issueResumeToken, verifyResumeToken } from "../domain/crop/session-token.js";
+import { getProviderCallBudget } from "../models/provider-budget.js";
+import { ModelProviderUnavailableError } from "../models/runtime-provider.js";
+import { analyzeCropPhoto, CropPhotoRequestSchema } from "../vision/crop-photo.js";
+
+/** Resolves which provider/model would be used right now, without constructing a real client
+ *  (no network call, no secret exposure) — for /health and operator visibility (item 13). */
+function resolveConfiguredProvider(): { provider: string; model: string } {
+  const provider = config.nodeEnv === "test"
+    ? "test"
+    : config.modelProvider ?? (config.geminiApiKey ? "google" : config.deepseekApiKey ? "deepseek" : config.openaiApiKey ? "openai" : "none");
+  const defaultModel = provider === "google" ? "gemini-3.6-flash" : provider === "deepseek" ? "deepseek-flash" : provider === "openai" ? "gpt-4.1-mini" : "n/a";
+  return { provider, model: config.fastModel ?? defaultModel };
+}
+
+export const app = express();
+
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+  const requestId = typeof req.header("x-request-id") === "string" ? req.header("x-request-id")! : randomUUID();
+  res.locals.requestId = requestId;
+  res.setHeader("X-Request-ID", requestId);
+  next();
+});
+const allowedOrigins = new Set(config.corsOrigins.split(",").map((value) => value.trim()).filter(Boolean));
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || config.nodeEnv !== "production" || allowedOrigins.has(origin)) return callback(null, true);
+    callback(new Error("CORS origin denied"));
+  },
+  credentials: true,
+}));
+// Crop photo endpoint carries a base64 image (up to ~5.4 MB encoded); every other route keeps the
+// tight 256 KB default so the rest of the API stays protected from large bodies.
+const smallJsonParser = express.json({ limit: "256kb", strict: true });
+const imageJsonParser = express.json({ limit: "6mb", strict: true });
+app.use((req, res, next) => (req.path === "/api/ai/vision/crop" ? imageJsonParser(req, res, next) : smallJsonParser(req, res, next)));
+
+// SINGLE_INSTANCE_ONLY rate limiter (see rate-limiter.ts) — swap for a shared-store
+// implementation of the same RateLimiter interface before running multiple instances.
+const rateLimiter = new InMemoryRateLimiter(60, 60_000);
+app.use((req, res, next) => {
+  if (req.path === "/health") return next();
+  const key = req.ip || req.socket.remoteAddress || "unknown";
+  const { count, limit } = rateLimiter.hit(key);
+  res.setHeader("RateLimit-Limit", String(limit));
+  res.setHeader("RateLimit-Remaining", String(Math.max(0, limit - count)));
+  if (count > limit) return res.status(429).json({ error: "RATE_LIMITED", requestId: res.locals.requestId });
+  next();
+});
+
+/**
+ * Phase-1 public-AI abuse controls (see docs/public-ai-access.md). Layered on top of the general
+ * per-IP limiter above: since there is no login, IP is the only available key — used here strictly
+ * for rate limiting/abuse detection, never as an application identity (see item 30 in the brief).
+ * Crop is deliberately given a much tighter budget than simple price questions, since one crop
+ * session costs roughly 8x a simple lookup in real model calls (measured, see docs/pilot-verification.md).
+ */
+// DISTRIBUTED_RATE_LIMIT_ENABLED defaults to false: the shared-Postgres-counter migration these
+// need (prisma/migrations/manual/0001_distributed_rate_and_budget.sql) has not been applied to
+// production (see src/api/distributed-store.ts's policy comment) — flipping this on before that
+// migration runs is harmless (SupabaseRateLimiter probes once and falls back to the identical
+// in-process behavior below), but it stays off by default so today's behavior is unchanged.
+function makeLimiter(limit: number, windowMs: number): RateLimiter | SupabaseRateLimiter {
+  const local = new InMemoryRateLimiter(limit, windowMs);
+  return config.distributedRateLimitEnabled ? new SupabaseRateLimiter(limit, windowMs, local) : local;
+}
+
+const publicAiLimiter = makeLimiter(config.publicAiRequestsPerMinute, 60_000);
+const publicResearchLimiter = makeLimiter(config.publicResearchRequestsPerHour, 3_600_000);
+const publicCropSessionLimiter = makeLimiter(config.publicCropSessionsPerHour, 3_600_000);
+const publicVisionLimiter = makeLimiter(config.publicVisionRequestsPerHour, 3_600_000);
+
+function perFeatureRateLimit(limiter: RateLimiter | SupabaseRateLimiter) {
+  return async (req: Request, res: Response, next: express.NextFunction) => {
+    const key = req.ip || req.socket.remoteAddress || "unknown";
+    const { count, limit } = "hitAsync" in limiter ? await limiter.hitAsync(key) : limiter.hit(key);
+    if (count > limit) {
+      res.status(429).json({ error: "RATE_LIMITED", requestId: res.locals.requestId });
+      return;
+    }
+    next();
+  };
+}
+
+const QueryBodySchema = z.object({
+  message: z.string().trim().min(1).max(8_000),
+  sessionId: z.string().max(200).optional(),
+  language: z.enum(["en", "si", "ta"]).optional(),
+  // Client-supplied context hints only (e.g. "which price card was this asked from"). The
+  // backend re-resolves these against the real commodity/market catalog below — it never trusts
+  // a client-supplied name or id directly as fact, only as a lookup key.
+  context: z.object({
+    commodityId: z.number().int().positive().optional(),
+    marketId: z.number().int().positive().optional(),
+  }).optional(),
+});
+
+/** Resolves client-supplied numeric context hints into real catalog names, never trusting them as-is. */
+async function resolveQueryContext(context?: { commodityId?: number; marketId?: number }): Promise<{ selectedProduct?: string; selectedMarket?: string }> {
+  if (!context) return {};
+  const [commodities, markets] = await Promise.all([
+    context.commodityId ? commodityRepository.list() : Promise.resolve([]),
+    context.marketId ? marketRepository.list() : Promise.resolve([]),
+  ]);
+  return {
+    selectedProduct: context.commodityId ? commodities.find((c) => c.id === context.commodityId)?.name : undefined,
+    selectedMarket: context.marketId ? markets.find((m) => m.id === context.marketId)?.name : undefined,
+  };
+}
+const CropStartBodySchema = z.object({
+  problemDescription: z.string().trim().min(3).max(8_000), crop: z.string().trim().min(2).max(100).optional(),
+  language: z.enum(["en", "si", "ta"]).default("en"), imageEvidenceIds: z.array(z.string().max(200)).max(5).optional(),
+});
+const CropResponseBodySchema = z.object({ answer: z.string().trim().min(1).max(4_000), stateVersion: z.number().int().positive() });
+const cropSessionRepository = new CropSessionRepository();
+
+// Inngest Endpoint
+app.use(
+  "/api/inngest",
+  serve({
+    client: inngest,
+    functions: ingestionFunctions,
+  })
+);
+
+// Session in-memory store for active conversations
+const sessionCache: Map<string, LankaPriceState> = new Map();
+
+// 1. Root Query Endpoint — PUBLIC (Phase 1 has no login; see docs/public-ai-access.md).
+// A valid JWT is honored if supplied (resolveOptionalUser), but is never required.
+app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimiter), async (req: Request, res: Response) => {
+  const startTime = Date.now();
+  try {
+    const { message, sessionId, language, context } = QueryBodySchema.parse(req.body);
+
+    const existingState = sessionId ? sessionCache.get(sessionId) : undefined;
+    const resolvedContext = await resolveQueryContext(context);
+    const mergedUserContext = { crops: [] as string[], ...existingState?.userContext };
+    if (resolvedContext.selectedProduct) mergedUserContext.selectedProduct = resolvedContext.selectedProduct;
+    if (resolvedContext.selectedMarket) mergedUserContext.selectedMarket = resolvedContext.selectedMarket;
+    const resultState = await rootGraph.execute(message, {
+      sessionId,
+      language,
+      ...existingState,
+      userContext: mergedUserContext,
+    });
+
+    if (resultState.sessionId) {
+      sessionCache.set(resultState.sessionId, resultState);
+    }
+
+    logger.info(
+      {
+        requestId: resultState.requestId,
+        userId: req.user?.id,
+        durationMs: Date.now() - startTime,
+        intent: resultState.intent,
+        sessionId: resultState.sessionId,
+      },
+      "Executed /api/ai/query"
+    );
+
+    res.json({
+      requestId: resultState.requestId,
+      sessionId: resultState.sessionId,
+      intent: resultState.intent,
+      language: resultState.language,
+      response: resultState.response,
+      claims: resultState.claims,
+      evidenceCount: resultState.evidence.length,
+      sourceCount: resultState.sources.length,
+    });
+  } catch (err: any) {
+    logger.error({ requestId: res.locals.requestId, userId: req.user?.id, error: err.message }, "Error in /api/ai/query");
+    if (err instanceof ModelProviderUnavailableError) {
+      return res.status(503).json({ error: "MODEL_PROVIDER_UNAVAILABLE", requestId: res.locals.requestId });
+    }
+    const status = err instanceof z.ZodError ? 400 : err instanceof StructuredOutputFailureError ? 503 : 500;
+    res.status(status).json({
+      error: err instanceof z.ZodError ? "INVALID_REQUEST" : err instanceof StructuredOutputFailureError ? err.code : "INTERNAL_ERROR",
+      requestId: res.locals.requestId,
+    });
+  }
+});
+
+// 1b. Crop Photo Analysis — PUBLIC, rate-limited. Uses DeepSeek vision (deepseek-flash). Output is an
+// unverified visual assessment with official-guidance citations, never a confirmed diagnosis.
+app.post("/api/ai/vision/crop", resolveOptionalUser, perFeatureRateLimit(publicVisionLimiter), async (req: Request, res: Response) => {
+  try {
+    const body = CropPhotoRequestSchema.parse(req.body);
+    const analysis = await analyzeCropPhoto(body);
+    logger.info({ requestId: res.locals.requestId, userId: req.user?.id, findings: analysis.findings.length, guidance: analysis.officialGuidance.length }, "Executed /api/ai/vision/crop");
+    res.json({ requestId: res.locals.requestId, ...analysis });
+  } catch (err: any) {
+    const msg = err?.message ?? "";
+    logger.error({ requestId: res.locals.requestId, error: msg }, "Error in /api/ai/vision/crop");
+    if (err instanceof z.ZodError) return res.status(400).json({ error: "INVALID_REQUEST", detail: err.issues[0]?.message, requestId: res.locals.requestId });
+    if (msg.startsWith("INVALID_IMAGE")) return res.status(400).json({ error: "INVALID_IMAGE", detail: msg.replace("INVALID_IMAGE: ", ""), requestId: res.locals.requestId });
+    if (msg.startsWith("VISION_UNAVAILABLE") || msg.startsWith("VISION_PROVIDER_ERROR")) return res.status(503).json({ error: "VISION_UNAVAILABLE", requestId: res.locals.requestId });
+    if (msg.startsWith("VISION_PARSE_FAILED") || err instanceof z.ZodError) return res.status(502).json({ error: "VISION_OUTPUT_INVALID", requestId: res.locals.requestId });
+    res.status(500).json({ error: "INTERNAL_ERROR", requestId: res.locals.requestId });
+  }
+});
+
+// 2. Crop Investigation Start Endpoint — PUBLIC, but rate-limited more tightly than simple
+// queries (crop costs ~8x more real model calls per conversation) and issues an unforgeable
+// resume token the client must present to continue this specific session (see
+// src/domain/crop/session-token.ts) — no-login must not mean anyone who learns a sessionId can
+// resume someone else's crop investigation.
+app.post("/api/ai/crop/start", resolveOptionalUser, perFeatureRateLimit(publicCropSessionLimiter), async (req: Request, res: Response) => {
+  try {
+    const { problemDescription, crop, language, imageEvidenceIds } = CropStartBodySchema.parse(req.body);
+    const sessionId = `crop_sess_${randomUUID()}`;
+    const runner = new CropInvestigationGraphRunner();
+
+    const initialState: LankaPriceState = LankaPriceStateSchema.parse({
+      requestId: `req_${Date.now()}`,
+      sessionId,
+      language,
+      userMessage: problemDescription,
+      imageEvidenceIds,
+      entities: { crops: crop ? [crop] : [], markets: [], locations: [] },
+      evidence: [],
+      claims: [],
+      sources: [],
+      toolResults: [],
+      errors: [],
+    });
+    const started = await runner.start(initialState);
+    const result = started.state;
+    sseManager.broadcast(sessionId, "crop_question_ready", { sessionId, stateVersion: started.stateVersion });
+
+    res.json({
+      sessionId,
+      resumeToken: issueResumeToken(sessionId),
+      stateVersion: started.stateVersion,
+      status: result.cropInvestigation?.status,
+      response: result.response,
+    });
+  } catch (err: any) {
+    if (err instanceof StructuredOutputFailureError) {
+      return res.status(503).json({ error: err.code, requestId: res.locals.requestId });
+    }
+    if (err instanceof ModelProviderUnavailableError) {
+      return res.status(503).json({ error: "MODEL_PROVIDER_UNAVAILABLE", requestId: res.locals.requestId });
+    }
+    const status = err instanceof z.ZodError ? 400 : String(err?.message).includes("CHECKPOINT") ? 503 : 500;
+    res.status(status).json({ error: status === 400 ? "INVALID_REQUEST" : status === 503 ? "CHECKPOINT_STORE_UNAVAILABLE" : "INTERNAL_ERROR" });
+  }
+});
+
+// 3. Crop Investigation Respond (Resume Interrupted Graph) — PUBLIC, but requires the resume
+// token issued by /api/ai/crop/start for this exact sessionId. A caller who only knows/guesses
+// the sessionId (e.g. from a leaked log line or shared link) cannot resume someone else's session.
+app.post("/api/ai/crop/:sessionId/respond", resolveOptionalUser, async (req: Request, res: Response) => {
+  try {
+    const { sessionId } = req.params;
+    if (!verifyResumeToken(sessionId, req.header("x-crop-session-token"))) {
+      res.status(403).json({ error: "INVALID_SESSION_TOKEN", requestId: res.locals.requestId });
+      return;
+    }
+    const { answer, stateVersion } = CropResponseBodySchema.parse(req.body);
+    const runner = new CropInvestigationGraphRunner();
+    sseManager.broadcast(sessionId, "crop_resumed", { sessionId, stateVersion });
+    const resumed = await runner.resume(sessionId, stateVersion, answer);
+    const result = resumed.state;
+    sseManager.broadcast(sessionId, result.cropInvestigation?.status === "WAITING_FOR_USER" ? "crop_question_ready" : "crop_result_ready", {
+      sessionId, stateVersion: resumed.stateVersion, status: result.cropInvestigation?.status,
+    });
+
+    res.json({
+      sessionId,
+      stateVersion: resumed.stateVersion,
+      status: result.cropInvestigation?.status,
+      caseUnderstanding: result.cropInvestigation?.caseUnderstanding,
+      response: result.response,
+    });
+  } catch (err: any) {
+    if (err instanceof StaleSessionVersionError) return res.status(409).json({ error: err.code, sessionId: req.params.sessionId, expectedVersion: err.expectedVersion });
+    if (err instanceof StructuredOutputFailureError) return res.status(503).json({ error: err.code, requestId: res.locals.requestId });
+    if (err instanceof ModelProviderUnavailableError) return res.status(503).json({ error: "MODEL_PROVIDER_UNAVAILABLE", requestId: res.locals.requestId });
+    const status = err instanceof z.ZodError ? 400 : String(err?.message).includes("CHECKPOINT") ? 503 : 500;
+    res.status(status).json({ error: status === 400 ? "INVALID_REQUEST" : status === 503 ? "CHECKPOINT_STORE_UNAVAILABLE" : "INTERNAL_ERROR" });
+  }
+});
+
+const ResearchBodySchema = z.object({
+  topic: z.string().trim().min(3).max(2_000),
+  language: z.enum(["en", "si", "ta"]).default("en"),
+  runId: z.string().max(200).optional(),
+});
+
+// 4. Agriculture Deep Research Endpoint — PUBLIC, rate-limited per hour (research is far more
+// expensive than a simple lookup: DB + RAG + possible external fetch + synthesis).
+app.post("/api/ai/research", resolveOptionalUser, perFeatureRateLimit(publicResearchLimiter), async (req: Request, res: Response) => {
+  try {
+    const { topic, language, runId } = ResearchBodySchema.parse(req.body);
+
+    const activeRunId = runId || `run_${Date.now()}`;
+    sseManager.broadcast(activeRunId, "progress", { stage: "planning", topic });
+
+    const runner = new ResearchGraphRunner();
+    const state = LankaPriceStateSchema.parse({
+      requestId: activeRunId,
+      userMessage: topic,
+      language,
+      entities: { crops: [], markets: [], locations: [] },
+      evidence: [],
+      claims: [],
+      sources: [],
+      toolResults: [],
+      errors: [],
+    });
+
+    sseManager.broadcast(activeRunId, "progress", { stage: "discovering_sources" });
+    const result = await runner.run(state);
+
+    sseManager.broadcast(activeRunId, "progress", { stage: "completed" });
+    res.json({
+      runId: activeRunId,
+      response: result.response,
+      sources: result.sources,
+      claims: result.claims,
+    });
+  } catch (err: any) {
+    if (err instanceof StructuredOutputFailureError) {
+      return res.status(503).json({ error: err.code, requestId: res.locals.requestId });
+    }
+    if (err instanceof ModelProviderUnavailableError) {
+      return res.status(503).json({ error: "MODEL_PROVIDER_UNAVAILABLE", requestId: res.locals.requestId });
+    }
+    const status = err instanceof z.ZodError ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? "INVALID_REQUEST" : "INTERNAL_ERROR", requestId: res.locals.requestId });
+  }
+});
+
+// 5. Session State Retrieval — PUBLIC read path for the crop flow, but still requires the resume
+// token for a crop_sess_* id (same hijack protection as respond) so a guessed/leaked sessionId
+// cannot be used to read someone else's in-progress crop case. Non-crop session ids (the
+// in-memory query sessionCache) have no equivalent secret today and remain unauthenticated reads —
+// acceptable for Phase 1 since that cache holds no more than what the original query already
+// returned to its caller.
+app.get("/api/ai/session/:sessionId", resolveOptionalUser, async (req: Request, res: Response) => {
+  try {
+    const { sessionId } = req.params;
+    if (sessionId.startsWith("crop_sess_") && !verifyResumeToken(sessionId, req.header("x-crop-session-token"))) {
+      res.status(403).json({ error: "INVALID_SESSION_TOKEN", requestId: res.locals.requestId });
+      return;
+    }
+    const checkpoint = await cropSessionRepository.get(sessionId);
+    if (checkpoint) return res.json({ session: checkpoint.serializedState, checkpoint: {
+      sessionId: checkpoint.sessionId, threadId: checkpoint.threadId, stateVersion: checkpoint.stateVersion,
+      graphNode: checkpoint.graphNode, status: checkpoint.status, expiresAt: checkpoint.expiresAt, updatedAt: checkpoint.updatedAt,
+    } });
+    const session = sessionCache.get(sessionId);
+    if (!session) return res.status(404).json({ error: "Session not found" });
+    res.json({ session });
+  } catch (error) {
+    res.status(503).json({ error: "CHECKPOINT_STORE_UNAVAILABLE" });
+  }
+});
+
+// 6. SSE Progress Stream Endpoint — PUBLIC. Carries only coarse stage-progress events (e.g.
+// "discovering_sources"), never full answer content or evidence text, so knowing/guessing a
+// high-entropy runId/sessionId exposes progress-watching only, not the ability to act on the
+// session — the actions themselves (respond, read full session) remain resume-token protected above.
+app.get("/api/ai/run/:runId/stream", resolveOptionalUser, (req: Request, res: Response) => {
+  const { runId } = req.params;
+  sseManager.register(runId, res);
+});
+
+// 7. Source Ingest Trigger Endpoint (triggers Inngest event)
+app.post("/api/ingest/source", async (req: Request, res: Response) => {
+  try {
+    // Ingestion auth is enforced in every environment, never gated on NODE_ENV. The only
+    // exception is a dedicated, explicitly-opted-in test flag (isolated integration tests),
+    // never an implicit "non-production" bypass.
+    const isIsolatedTestBypass = config.nodeEnv === "test" && config.testAuthBypassToken
+      && req.header("x-test-auth-bypass") === config.testAuthBypassToken;
+    if (!isIsolatedTestBypass) {
+      if (!config.ingestionApiKey) return res.status(503).json({ error: "INGESTION_DISABLED", requestId: res.locals.requestId });
+      const supplied = req.header("x-ingestion-key") ?? "";
+      const expected = Buffer.from(config.ingestionApiKey);
+      const received = Buffer.from(supplied);
+      if (received.length !== expected.length || !timingSafeEqual(received, expected)) {
+        return res.status(401).json({ error: "UNAUTHORIZED", requestId: res.locals.requestId });
+      }
+    }
+    const input = z.object({
+      url: z.string().url().max(2_000), authorityScore: z.number().min(0).max(1).optional(),
+      commodityIds: z.array(z.number().int().positive()).max(50).optional(),
+      marketIds: z.array(z.number().int().positive()).max(50).optional(),
+    }).parse(req.body);
+    const runId = randomUUID();
+
+    // Dispatch event to Inngest without blocking the HTTP response
+    inngest
+      .send({
+        name: "source.document.ingest",
+        data: { ...input, runId },
+      })
+      .catch((err) => {
+        logger.warn({ error: err.message }, "Inngest background dispatch warning");
+      });
+
+    res.json({ accepted: true, runId, url: input.url });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8. Optional Read-Only MCP Endpoint (JSON-RPC 2.0)
+app.post("/mcp", requireSupabaseUser, async (req: Request, res: Response) => {
+  const mcpServer = createLankaPriceMcpServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  try {
+    await mcpServer.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (err: any) {
+    if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", id: req.body?.id ?? null, error: { code: -32603, message: "Internal MCP error" } });
+  } finally {
+    await transport.close().catch(() => undefined);
+    await mcpServer.close().catch(() => undefined);
+  }
+});
+
+// 9. Health Check
+app.get("/health", async (req: Request, res: Response) => {
+  const [{ error }, vectorStore, embeddingProvider, cropCheckpoints, sourceStorage, weather] = await Promise.all([
+    getSupabasePublicClient().from("commodity").select("id").limit(1),
+    getVectorStore().health(), embeddingProviderHealth(),
+    cropSessionRepository.health(), new SupabaseSourceStorage().health(), getWeatherProvider().health(),
+  ]);
+  const priceStatus = error ? "unavailable" : "ok";
+  const resolvedProvider = resolveConfiguredProvider();
+  const dependencies = {
+    supabaseDataApi: priceStatus,
+    llm: config.geminiApiKey || config.deepseekApiKey || config.openaiApiKey ? "ok" : "degraded",
+    embeddingProvider: embeddingProvider.status,
+    vectorStore: vectorStore.status,
+    cropCheckpoints: cropCheckpoints.status,
+    sourceStorage: sourceStorage.status,
+    weather: weather.status,
+  };
+  const overall = priceStatus === "ok" && vectorStore.status === "ok" && embeddingProvider.status === "ok"
+    && cropCheckpoints.status === "ok" && sourceStorage.status === "ok" && weather.status === "ok" ? "ok" : "degraded";
+  res.status(priceStatus === "ok" ? 200 : 503).json({
+    status: overall,
+    service: "lanka-price",
+    dependencies,
+    // Provider/model name only — never a key or any secret. Budget state is per-provider (see
+    // src/models/provider-budget.ts); reported for whichever provider is actually configured now.
+    modelProvider: {
+      provider: resolvedProvider.provider,
+      model: resolvedProvider.model,
+      status: dependencies.llm,
+    },
+    providerBudget: getProviderCallBudget(resolvedProvider.provider, resolvedProvider.model).status(),
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.use((err: unknown, req: Request, res: Response, _next: express.NextFunction) => {
+  if ((err as { type?: string })?.type === "entity.too.large") {
+    return res.status(413).json({ error: "PAYLOAD_TOO_LARGE", requestId: res.locals.requestId });
+  }
+  logger.error({ requestId: res.locals.requestId, userId: req.user?.id, error: err instanceof Error ? err.message : String(err) }, "Unhandled API error");
+  res.status(err instanceof z.ZodError ? 400 : 500).json({ error: err instanceof z.ZodError ? "INVALID_REQUEST" : "INTERNAL_ERROR", requestId: res.locals.requestId });
+});
+
+export function startServer() {
+  const port = config.port;
+  return app.listen(port, () => {
+    logger.info(`Lanka Price Express API listening on port ${port}`);
+  });
+}
+
+if (process.env.NODE_ENV !== "test") {
+  startServer();
+}

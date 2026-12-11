@@ -1,0 +1,10 @@
+[
+  { "id": "rh-tomato-dambulla", "question": "What recent evidence explains tomato prices in Dambulla?", "commodity": "tomato", "market": "Dambulla", "expectedSourceTypes": ["price_db", "HARTI"] },
+  { "id": "rh-chilli-meegoda", "question": "Compare green chilli evidence for Meegoda with recent bulletins.", "commodity": "green chilli", "market": "Meegoda", "expectedSourceTypes": ["price_db", "HARTI"] },
+  { "id": "rh-potato-colombo", "question": "What verified sources cover potato prices in Colombo?", "commodity": "potato", "market": "Colombo", "expectedSourceTypes": ["price_db", "government_report"] },
+  { "id": "rh-onion-dambulla", "question": "Summarize big onion supply and price evidence for Dambulla.", "commodity": "big onion", "market": "Dambulla", "expectedSourceTypes": ["price_db", "HARTI"] },
+  { "id": "rh-cabbage-nuwaraeliya", "question": "Find cabbage market evidence for Nuwara Eliya.", "commodity": "cabbage", "market": "Nuwara Eliya", "expectedSourceTypes": ["price_db", "agriculture_report"] },
+  { "id": "rh-carrot-dambulla", "question": "Find carrot price and bulletin evidence for Dambulla.", "commodity": "carrot", "market": "Dambulla", "expectedSourceTypes": ["price_db", "HARTI"] },
+  { "id": "rh-rice-marandagahamula", "question": "What verified evidence covers rice at Marandagahamula?", "commodity": "rice", "market": "Marandagahamula", "expectedSourceTypes": ["price_db", "government_report"] },
+  { "id": "rh-egg-narahenpita", "question": "Find egg price evidence for Narahenpita.", "commodity": "egg", "market": "Narahenpita", "expectedSourceTypes": ["price_db", "HARTI"] }
+]

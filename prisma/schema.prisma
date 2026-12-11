@@ -1,0 +1,57 @@
+// CANONICAL schema for the commodity/market/price contract (decision recorded in
+// docs/product-integration-completion.md, Prisma Schema Consolidation). /server/prisma/schema.prisma
+// is LEGACY and read-only for these same tables — propose column/index changes here first.
+// Read mapping of the existing Supabase schema. Never use `migrate reset` or `db push`
+// against production. Schema changes require a separately reviewed additive migration.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Commodity {
+  id       Int     @id @default(autoincrement())
+  name     String  @unique
+  category String
+  unit     String?
+  prices   Price[]
+
+  @@map("commodity")
+}
+
+model Market {
+  id       Int     @id @default(autoincrement())
+  name     String  @unique
+  district String?
+  province String?
+  prices   Price[]
+
+  @@map("market")
+}
+
+model Price {
+  id                  BigInt   @id @default(autoincrement())
+  date                DateTime @db.Date
+  commodityId         Int      @map("commodity_id")
+  marketId            Int      @map("market_id")
+  priceLow            Float?   @map("price_low")
+  priceHigh           Float?   @map("price_high")
+  priceAverage        Float    @map("price_avg")
+  sourcePdf           String?  @map("source_pdf")
+  sourceId            String?  @map("source_id") @db.VarChar
+  priceType           String?  @map("price_type") @db.VarChar
+  unit                String?  @db.VarChar
+  priceChangeDelta    Float?   @map("price_change_delta")
+  previousWeekAverage Float?   @map("previous_week_average")
+  commodity           Commodity @relation(fields: [commodityId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  market              Market    @relation(fields: [marketId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([sourceId, date, commodityId, marketId, priceType, unit])
+  @@index([commodityId, date])
+  @@index([marketId, date])
+  @@map("price")
+}
