@@ -17,6 +17,7 @@ import {
   SemanticCoverageChecker,
   askTypeToIntent,
 } from "./asks.js";
+import { isCultivationAdvice, placesIn } from "./cultivation.js";
 
 export class SemanticTaskPlanner {
   /**
@@ -75,6 +76,33 @@ export class SemanticTaskPlanner {
     const crops = [...existingEntities.crops];
     const markets = [...existingEntities.markets];
     const locations = [...existingEntities.locations];
+    const cultivation = isCultivationAdvice(q);
+
+    if (cultivation) {
+      for (const place of placesIn(query)) {
+        if (!locations.includes(place.label)) locations.push(place.label);
+      }
+      return {
+        primaryIntent: "AGRICULTURE_LEARNING",
+        secondaryIntents: [],
+        asks: [
+          {
+            id: "ask_cultivation",
+            type: "learning",
+            subject: "What to grow or harvest for this place and season",
+            entities: { crops, markets: [], locations },
+            dependencyHints: [],
+            confidence: 0.95,
+          },
+        ],
+        confidence: { primary: 0.95, secondaryCoverage: 1, entityResolution: locations.length > 0 ? 0.9 : 0.8 },
+        ambiguity: [],
+        entities: { crops, markets: [], locations },
+        tasks: [],
+        requiresComplexPlanner: false,
+        reasoning: "Planting or harvest question. The crop open on screen is not turned into a price lookup.",
+      };
+    }
 
     if (crops.length === 0 && userContext?.selectedProduct) {
       crops.push(userContext.selectedProduct);
@@ -537,6 +565,19 @@ export class SemanticTaskPlanner {
     const crops = analysis.entities.crops;
     const markets = analysis.entities.markets;
     const locations = analysis.entities.locations;
+
+    if (analysis.primaryIntent === "AGRICULTURE_LEARNING") {
+      tasks.push({
+        id: "task_season",
+        type: "lesson_step",
+        goal: "Match the place and the current season to crops usually grown then",
+        dependsOn: [],
+        graph: "direct_tool",
+        requiredTools: [],
+        status: "pending",
+        priority: 1,
+      });
+    }
 
     const targetCrop = crops[0] || "vegetable";
     const targetMarket = markets[0] || "dambulla_dec";

@@ -27,6 +27,7 @@ import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { IntentUnderstandingResult } from "../../schemas/intent.js";
 import { isAmbiguousEntityError, buildClarificationResponse } from "../../domain/clarification.js";
 import { publishAgentTasks, PublicTask } from "../../api/agent-progress.js";
+import { cultivationGuidance, isCultivationAdvice } from "./cultivation.js";
 
 /** Longest phrase first, so "green chilli" wins over "chilli". Names match the commodity table. */
 const CROP_MENTIONS: Array<[string, string]> = [
@@ -120,6 +121,22 @@ export class RootGraphOrchestrator {
           ...planned.map((task) => ({ id: task.id, type: task.type, goal: task.goal, status: restStatus })),
         ];
         publishAgentTasks(state.runId, steps("running", "pending"));
+        if (isCultivationAdvice(state.cleanMessage)) {
+          const language = state.existingState?.language;
+          const understanding: IntentUnderstandingResult = {
+            intent: "AGRICULTURE_LEARNING",
+            confidence: 0.95,
+            language: language === "si" || language === "ta" ? language : "en",
+            entities: {
+              crops: analysis.entities.crops,
+              markets: [],
+              locations: analysis.entities.locations,
+            },
+            reasoning: "Planting or harvest question. Not answered with the price open on screen.",
+          };
+          publishAgentTasks(state.runId, steps("complete", "pending"));
+          return { understanding };
+        }
         try {
           const understanding = await this.modelProvider.understandIntent(state.cleanMessage, context);
           publishAgentTasks(state.runId, steps("complete", "pending"));
@@ -316,6 +333,20 @@ export class RootGraphOrchestrator {
     }
 
     if (!multiIntentAnalysis.requiresComplexPlanner && baseState.intent === "AGRICULTURE_LEARNING") {
+      if (isCultivationAdvice(baseState.userMessage)) {
+        return this.finishTracked(runId, taskDag.tasks, async () => {
+          const language = baseState.language === "si" || baseState.language === "ta" ? baseState.language : "en";
+          baseState.response = AnswerResponseSchema.parse({
+            type: "answer",
+            language,
+            content: cultivationGuidance(baseState.userMessage, language),
+            verifiedClaims: [],
+            sources: [],
+            actions: [],
+          });
+          return baseState;
+        });
+      }
       return this.finishTracked(runId, taskDag.tasks, () => this.lessonRunner.run(baseState));
     }
 
