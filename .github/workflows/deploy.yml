@@ -1,0 +1,50 @@
+name: Deploy AI agent
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy to Oracle VM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Upload compiled agent
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ubuntu
+          key: ${{ secrets.VM_SSH_KEY }}
+          source: "dist,package.json,package-lock.json"
+          target: /home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+      - name: Restart and check health
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ubuntu
+          key: ${{ secrets.VM_SSH_KEY }}
+          script_stop: true
+          script: |
+            cd /home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+            npm install --omit=dev
+            sudo systemctl restart lankaprice-agent
+            echo "Waiting for the agent to listen..."
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1:3100/health; then
+                echo ""
+                echo "Health check passed on attempt $i."
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "Health check failed"
+            sudo journalctl -u lankaprice-agent -n 50 --no-pager
+            exit 1
