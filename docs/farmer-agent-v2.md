@@ -95,6 +95,11 @@ Checked from this machine on 12 Dec 2026:
 
 The VM `.env` had `MODEL_PROVIDER` unset, which selects Gemini whenever `GEMINI_API_KEY` is present. It is now set to `deepseek`, so the process that loads `.env` uses the provider that answered. That is an explicit setting, not a code fallback.
 
+After deploy, `GET /health` reported `provider: deepseek`, `model: deepseek-flash`. Two live questions:
+
+- "What is today's tomato price in Dambulla?" did not use the model. Response type `price`, 615 Rs/kg, date 2026-12-10, source HARTI, freshness `CURRENT_VERIFIED`. The same question for green chilli returned the latest row on file for that crop, dated 2017-09-18. The date is the row's date.
+- "I live in Badulla. What vegetables should I grow?" with the Tomato / Dambulla card sent as context. Tools actually called: `get_agriculture_lesson_evidence`, `get_weather_data`. The answer said weather is unavailable and that a general tomato note from a Department of Agriculture page is not a Badulla crop list. It did not return the Dambulla tomato price and it did not return the old canned season paragraph.
+
 ## Deployment
 
 GitHub Actions `.github/workflows/deploy.yml` builds on the runner and restarts `lankaprice-agent`. The live directory is not a git checkout. Do not run `tsc` there and do not print `.env`.
