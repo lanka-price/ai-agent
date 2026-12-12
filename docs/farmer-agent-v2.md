@@ -135,7 +135,31 @@ Question: "I live in Badulla. What vegetables should I grow?" with a Tomato / Da
 
 The second decision ran after two tool results were visible, and the third decision ran after four. That is the model choosing the next tools from results, not a script written in advance.
 
-The model also described Badulla as up-country. The gazetteer does not contain that label. The retrieved tomato page uses the phrase "up-country wet zone". The connection is the model's, and the answer says the source does not settle the field.
+The model also described Badulla as up-country. That sentence joined the location record to a tomato-zone sentence. Neither record stated the join. The checker in `src/graphs/farmer/entailment.ts` now removes that class of sentence. See `docs/evidence-provenance-and-claim-verification.md`.
+
+## Relationship checks
+
+A relationship stays in the answer only when one tool result states both sides and its scope allows that kind of statement. Location evidence supports district and province. It does not support an agro-ecological zone. A crop page that names a zone does not place the farmer's town in that zone. The same rule covers "rain caused the price", a disease conclusion from separate symptoms, and a bare spray instruction.
+
+Statuses for this check:
+
+| Item | Status |
+|---|---|
+| Scoped evidence units | IMPLEMENTED |
+| Single-record relationship check | IMPLEMENTED |
+| Provenance regression tests | TESTED |
+| Real model trace | TESTED |
+| Live Badulla query after deploy | pending |
+
+DeepSeek `deepseek-flash` probe on 12 Dec 2026, same Badulla question with the Tomato / Dambulla card. Gemini quota is still exhausted.
+
+| | |
+|---|---|
+| Tools | `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, `search_rag`, `discover_sources` |
+| Tool results visible at each decision | 0, then 2, then 4, then 5 |
+| Tokens | 18730 input, 441 output |
+| Latency | 8.3 seconds |
+| Answer | Badulla District, Uva Province, from the Survey Department list. Said that record does not assign an agro-ecological zone or a crop. Said the tomato page had no Badulla or zone link. Did not state that Badulla is in the up-country wet zone. Did not quote a tomato price. |
 
 Statuses:
 

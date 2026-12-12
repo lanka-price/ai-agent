@@ -1,5 +1,7 @@
 import type { Claim } from "../../schemas/claim.js";
 import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
+import { applyRelationChecks } from "./entailment.js";
+import { unitsFromRecords } from "./evidence-scope.js";
 import { isPriceFacts, officialPriceSentence, priceClaim, type PriceFacts } from "./price-answer.js";
 
 const DOSE = /\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\s*\/\s*(?:l|ha|acre|plant)/i;
@@ -54,7 +56,7 @@ function latestOfficialPrice(records: ToolExecutionRecord[]): PriceFacts | undef
   return undefined;
 }
 
-function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop"): string {
+function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop" | "relation"): string {
   const copy = {
     en: {
       price: "A rupee figure was removed because it was not in the official price record.",
@@ -62,6 +64,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       rain: "A rainfall figure was removed because no weather observation returned it.",
       budget: "The assistant stopped because it reached its step limit. What follows uses only the records already retrieved.",
       crop: "A crop suggestion was removed because that crop was not in the retrieved records.",
+      relation: "A relationship was removed because no single record states it. Separate records were not joined into a new fact.",
     },
     si: {
       price: "නිල මිල වාර්තාවේ නැති රුපියල් අගයක් ඉවත් කළා.",
@@ -69,6 +72,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       rain: "කාලගුණ නිරීක්ෂණයක නැති වර්ෂාපතන අගයක් ඉවත් කළා.",
       budget: "පියවර සීමාව නිසා නැවතුණා. දැනට ලැබුණු වාර්තා පමණයි.",
       crop: "ලැබුණු වාර්තාවල නැති බෝග යෝජනාවක් ඉවත් කළා.",
+      relation: "එක් වාර්තාවක නැති සම්බන්ධයක් ඉවත් කළා. වෙන වෙනම වාර්තා එකට ගලපන්නේ නැහැ.",
     },
     ta: {
       price: "அதிகாரப்பூர்வ பதிவில் இல்லாத ரூபாய் தொகை நீக்கப்பட்டது.",
@@ -76,6 +80,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       rain: "வானிலை பதிவில் இல்லாத மழை அளவு நீக்கப்பட்டது.",
       budget: "படி வரம்பை அடைந்ததால் நிறுத்தப்பட்டது. ஏற்கெனவே பெற்ற பதிவுகள் மட்டும்.",
       crop: "பெற்ற பதிவுகளில் இல்லாத பயிர் பரிந்துரை நீக்கப்பட்டது.",
+      relation: "ஒரு பதிவில் இல்லாத தொடர்பு நீக்கப்பட்டது. தனி பதிவுகள் இணைக்கப்படவில்லை.",
     },
   } as const;
   return copy[language][kind];
@@ -88,6 +93,7 @@ export function groundAnswer(
 ): { text: string; limitations: string[]; claims: Claim[]; evidence: Array<{ id: string; source?: string; note: string }> } {
   const allowedPrices = priceNumbers(records);
   const blob = evidenceBlob(records);
+  const units = unitsFromRecords(records);
   const weatherOk = records.some((record) => record.name === "get_weather_data" && record.envelope.status === "OK");
   const limitations: string[] = [];
   const kept: string[] = [];
@@ -117,6 +123,11 @@ export function groundAnswer(
     }
     if (missingCrop || seasonAsWeather) {
       limitations.push(note(language, missingCrop ? "crop" : "rain"));
+      continue;
+    }
+    const relation = applyRelationChecks(sentence, units, kept.length);
+    if (relation.review?.supportStatus === "UNSUPPORTED") {
+      limitations.push(note(language, "relation"));
       continue;
     }
     kept.push(sentence);

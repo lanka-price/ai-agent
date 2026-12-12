@@ -1,0 +1,204 @@
+import { GAZETTEER } from "./locations.js";
+import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
+
+/** What a single tool result is allowed to support. One record cannot lend its scope to another. */
+export type EvidenceDimension =
+  | "location_identity"
+  | "administrative_boundary"
+  | "agro_ecological_zone"
+  | "crop_suitability"
+  | "price"
+  | "weather"
+  | "disease"
+  | "treatment"
+  | "season"
+  | "market"
+  | "causal";
+
+export interface EvidenceUnit {
+  id: string;
+  tool: string;
+  text: string;
+  entities: string[];
+  dimensions: EvidenceDimension[];
+  geographicScope: string[];
+  authorityDomains: string[];
+  source?: string;
+}
+
+const ZONE_ASSIGNMENT = /(?:is|sits|lies|falls|located|belongs)\s+(?:in|within|to)\s+(?:the\s+)?(?:up[- ]country|wet zone|dry zone|intermediate zone|agro[- ]ecological|zone\s+[a-z0-9]+)/i;
+
+export function placeNames(): string[] {
+  const names = new Set<string>();
+  for (const place of GAZETTEER) {
+    for (const label of [place.name, place.district, place.province, ...place.aliases]) {
+      if (label.trim().length >= 4) names.add(label);
+    }
+  }
+  return [...names].sort((a, b) => b.length - a.length);
+}
+
+export function mentions(text: string, phrase: string): boolean {
+  const norm = (value: string) => value.toLowerCase().replace(/up[\s-]*country/g, "up-country").replace(/\s+/g, " ").trim();
+  const haystack = norm(text);
+  const needle = norm(phrase);
+  if (!needle) return false;
+  if (/[^\u0000-\u007f]/.test(needle)) return haystack.includes(needle);
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`, "i").test(haystack);
+}
+
+export function authorityDomainsFor(source?: string, url?: string): string[] {
+  const blob = `${source ?? ""} ${url ?? ""}`.toLowerCase();
+  const domains: string[] = [];
+  if (/survey|gazetteer|administrative district/.test(blob)) domains.push("geography");
+  if (/harti|market bulletin|wholesale price/.test(blob)) domains.push("market_prices");
+  if (/meteor|meteo|department of meteorology/.test(blob)) domains.push("weather");
+  if (/department of agriculture|doa|hordi|agrimin/.test(blob)) domains.push("cultivation");
+  if (/\bnews\b|daily mirror|newspaper/.test(blob)) domains.push("news");
+  return domains.length ? domains : ["retrieved_document"];
+}
+
+function dimensionsForText(text: string): EvidenceDimension[] {
+  const dims: EvidenceDimension[] = [];
+  const lower = text.toLowerCase();
+  if (/suitab|unsuitab|can be grown|cultivat|recommend|spacing/.test(lower)) dims.push("crop_suitability");
+  if (ZONE_ASSIGNMENT.test(text)) dims.push("agro_ecological_zone");
+  if (/virus|disease|pest|whitefly|symptom|curl/.test(lower)) dims.push("disease");
+  if (/spray|fungicide|insecticide|treatment|ml\/l/.test(lower)) dims.push("treatment");
+  if (/caused by|because of|due to|led to/.test(lower)) dims.push("causal");
+  if (/\bmaha\b|\byala\b/.test(lower)) dims.push("season");
+  if (/rainfall|precipitation|temperature/.test(lower)) dims.push("weather");
+  if (/price|rs\/kg|modal/.test(lower)) dims.push("price");
+  return dims;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function blockUnits(record: ToolExecutionRecord, blocks: unknown[]): EvidenceUnit[] {
+  return blocks.flatMap((block, index) => {
+    const row = asRecord(block);
+    if (!row) return [];
+    const text = String(row.text ?? "");
+    if (!text.trim()) return [];
+    const source = typeof row.source === "string" ? row.source : undefined;
+    const url = typeof row.url === "string" ? row.url : undefined;
+    return [{
+      id: String(row.id ?? `${record.id}_${index}`),
+      tool: record.name,
+      text,
+      entities: [],
+      dimensions: dimensionsForText(text),
+      geographicScope: placeNames().filter((place) => mentions(text, place)),
+      authorityDomains: authorityDomainsFor(source, url),
+      source,
+    }];
+  });
+}
+
+/** Split a tool result into the facts that result is allowed to support. Records are not merged. */
+export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
+  if (record.envelope.status !== "OK") return [];
+  const data = asRecord(record.envelope.data);
+  if (!data) return [];
+
+  if (typeof data.zoneRelation === "string" && data.zoneRelation.trim()) {
+    const place = typeof data.name === "string" ? data.name : "";
+    return [{
+      id: record.envelope.evidenceRefs?.[0] ?? record.id,
+      tool: record.name,
+      text: data.zoneRelation,
+      entities: place ? [place] : [],
+      dimensions: ["agro_ecological_zone", "location_identity"],
+      geographicScope: place ? [place] : [],
+      authorityDomains: ["geography"],
+      source: typeof data.source === "string" ? data.source : undefined,
+    }];
+  }
+
+  if (record.name === "resolve_location") {
+    const name = String(data.name ?? "");
+    const district = String(data.district ?? "");
+    const province = String(data.province ?? "");
+    return [{
+      id: record.envelope.evidenceRefs?.[0] ?? record.id,
+      tool: record.name,
+      text: `${name} is in ${district} District, ${province} Province.`,
+      entities: [name, district, province].filter(Boolean),
+      dimensions: ["location_identity", "administrative_boundary"],
+      geographicScope: [name, district, province].filter(Boolean),
+      authorityDomains: ["geography"],
+      source: typeof data.source === "string" ? data.source : undefined,
+    }];
+  }
+
+  if (record.name.includes("price") || record.name === "compare_markets" || record.name === "compare_periods" || record.name === "get_market_statistics" || record.name === "get_data_coverage") {
+    return [{
+      id: record.envelope.evidenceRefs?.[0] ?? record.id,
+      tool: record.name,
+      text: JSON.stringify(data),
+      entities: [],
+      dimensions: ["price", "market"],
+      geographicScope: [],
+      authorityDomains: ["market_prices"],
+    }];
+  }
+
+  if (record.name === "get_weather_data") {
+    return [{
+      id: record.envelope.evidenceRefs?.[0] ?? record.id,
+      tool: record.name,
+      text: JSON.stringify(data),
+      entities: typeof data.location === "string" ? [data.location] : [],
+      dimensions: ["weather"],
+      geographicScope: typeof data.location === "string" ? [data.location] : [],
+      authorityDomains: ["weather"],
+    }];
+  }
+
+  if (Array.isArray(data.blocks)) return blockUnits(record, data.blocks);
+  return [];
+}
+
+export function unitsFromRecords(records: ToolExecutionRecord[]): EvidenceUnit[] {
+  return records.flatMap(unitsFromRecord);
+}
+
+/** What the model sees on the next turn. Full blocks stay on the server record. */
+export function compactToolContent(name: string, envelope: ToolEnvelope): string {
+  const data = asRecord(envelope.data);
+  let nextData: unknown = envelope.data;
+  if (data && Array.isArray(data.blocks)) {
+    nextData = {
+      ...data,
+      blocks: data.blocks.map((block) => {
+        const row = asRecord(block);
+        if (!row) return block;
+        const text = String(row.text ?? "");
+        return {
+          id: row.id,
+          source: row.source,
+          scope: dimensionsForText(text),
+          authorityDomains: authorityDomainsFor(typeof row.source === "string" ? row.source : undefined, typeof row.url === "string" ? row.url : undefined),
+          text: text.slice(0, 280),
+        };
+      }),
+    };
+  } else if (name === "resolve_location" && data) {
+    nextData = {
+      ...data,
+      scope: ["location_identity", "administrative_boundary"],
+      authorityDomains: ["geography"],
+    };
+  }
+  return JSON.stringify({
+    status: envelope.status,
+    data: nextData,
+    warnings: envelope.warnings,
+    nextActions: envelope.nextActions,
+    evidenceRefs: envelope.evidenceRefs,
+    meta: envelope.meta,
+  });
+}

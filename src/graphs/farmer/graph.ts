@@ -9,6 +9,7 @@ import { emitProgress, toolGoal } from "./progress.js";
 import { FARMER_SYSTEM_PROMPT, farmerUserMessage } from "./prompt.js";
 import { explicitPriceTarget } from "./references.js";
 import { isPriceFacts, priceClaim, priceResponse } from "./price-answer.js";
+import { compactToolContent } from "./evidence-scope.js";
 import { budgetLimitation, groundAnswer } from "./verify.js";
 import {
   CAPABILITY_GROUPS,
@@ -231,7 +232,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         bag.executed = [...bag.executed, record];
         bag.toolTrace = [...bag.toolTrace, call.name];
         bag.tasks = emitProgress(input.runId, bag.tasks.map((task) => task.id === call.id ? { ...task, status: envelope.status === "ERROR" ? "failed" as const : "complete" as const } : task), "tool.completed", { tool: call.name, status: envelope.status });
-        toolMessagesOut.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(envelope) });
+        toolMessagesOut.push({ role: "tool", toolCallId: call.id, name: call.name, content: compactToolContent(call.name, envelope) });
         if (envelope.status === "NEEDS_USER" && envelope.data && typeof envelope.data === "object") {
           const data = envelope.data as { sessionId?: string; questionId?: string; questionText?: string; turnIndex?: number; purpose?: string };
           if (data.questionText && data.sessionId && data.questionId) {
@@ -258,7 +259,9 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     .addNode("verify", (state) => {
       const bag = state.bag;
       if (bag.terminal) return { bag: { ...bag, route: "compose" as const } };
-      const running = [...bag.tasks, { id: "verify", type: "verify_claims", goal: "Check the answer against the records", status: "running" as const }];
+      const relational = /up[- ]country|wet zone|caused|because of|diagnosed|leaf curl virus|\b(use|spray|apply)\b/i.test(bag.text);
+      const goal = relational ? "Check whether each relationship is stated by one record" : "Check the answer against the records";
+      const running = [...bag.tasks, { id: "verify", type: "verify_claims", goal, status: "running" as const }];
       emitProgress(input.runId, running, "verification.started", {});
       const grounded = groundAnswer(bag.text, bag.executed, language);
       bag.text = grounded.text;
