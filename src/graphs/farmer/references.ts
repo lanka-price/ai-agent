@@ -38,10 +38,12 @@ const NOT_A_PLAIN_LOOKUP = /why|because|reason|grow|plant|harvest|cultivat|disea
  * Only a direct "what is the price" question skips the model.
  * Anything explanatory, seasonal, or diagnostic stays on the tool-calling loop.
  */
+const DIRECT_LOOKUP = /what(?:'s| is)(?: today's| the| this| current)?\b.{0,80}\bprice\b|මිල කීය|අද .{0,40}මිල|விலை என்ன|இன்றைய .{0,40}விலை/i;
+
 export function isExplicitCurrentPrice(message: string, screen?: ScreenContext): boolean {
   const question = message.trim();
   if (!question || question.length > 280) return false;
-  if (!PRICE_ASK.test(question) || NOT_A_PLAIN_LOOKUP.test(question)) return false;
+  if (!DIRECT_LOOKUP.test(question) || !PRICE_ASK.test(question) || NOT_A_PLAIN_LOOKUP.test(question)) return false;
   if (spotCommodity(question)) return true;
   return screenContextApplies(question) && Boolean(screen?.commodityName);
 }

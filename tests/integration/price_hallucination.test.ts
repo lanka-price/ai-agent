@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { rootGraph } from "../../src/graphs/root/index.js";
-import { NO_VERIFIED_PRICE_MESSAGE, PriceTools } from "../../src/tools/price/index.js";
+import { PriceTools } from "../../src/tools/price/index.js";
 
 describe("Strict Invariant: Zero Price Hallucination", () => {
   it("returns explicit unverified message when querying a nonexistent product", async () => {
@@ -10,7 +10,7 @@ describe("Strict Invariant: Zero Price Hallucination", () => {
     });
 
     expect(res.found).toBe(false);
-    expect(res.message).toBe(NO_VERIFIED_PRICE_MESSAGE);
+    expect(res.message).toBe("Unknown commodity: dragon_fruit_xyz");
     expect(res.data).toBeUndefined();
   });
 
@@ -21,7 +21,7 @@ describe("Strict Invariant: Zero Price Hallucination", () => {
     });
 
     expect(res.found).toBe(false);
-    expect(res.message).toBe(NO_VERIFIED_PRICE_MESSAGE);
+    expect(res.message).toBe("Unknown market: mars_colony_market");
     expect(res.data).toBeUndefined();
   });
 
@@ -29,7 +29,7 @@ describe("Strict Invariant: Zero Price Hallucination", () => {
     const state = await rootGraph.execute("What is the price of dragonfruit in Hambantota?");
     expect(state.response?.type).toBe("answer");
     if (state.response?.type === "answer") {
-      expect(state.response.content).toContain(NO_VERIFIED_PRICE_MESSAGE);
+      expect(state.response.content).toContain("Unknown commodity: dragonfruit");
       // Ensure no hallucinated price amounts (like Rs. 500) appear in response
       expect(state.response.content).not.toMatch(/Rs\.\s*\d+/);
     }

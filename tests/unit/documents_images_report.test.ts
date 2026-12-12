@@ -26,14 +26,15 @@ describe("documents, images, and reports", () => {
         args: {},
         envelope: {
           status: "OK",
-          data: { blocks: [{ id: "ev1", text: "Tomato is not suitable for the up-country wet zone.", source: "Department of Agriculture" }] },
+          data: { blocks: [{ id: "ev1", text: "Tomato is not suitable for the up-country wet zone.", source: "Department of Agriculture", url: "https://doa.gov.lk/tomato" }] },
           meta: { tool: "search_rag", latencyMs: 1 },
         },
       },
     ];
     const report = reportFromRecords(records, ["No zone mapping."]);
-    expect(report.map((block) => block.type)).toEqual(["text", "evidence", "warning"]);
-    expect(report[0]).toMatchObject({ text: "Badulla is in Badulla District, Uva Province." });
+    expect(report.map((block) => block.type)).toEqual(["evidence", "warning"]);
+    expect(JSON.stringify(report)).not.toContain("Badulla is in Badulla District");
     expect(JSON.stringify(report)).not.toContain("up-country wet zone. Badulla");
+    expect(report[0]).toMatchObject({ type: "evidence", url: "https://doa.gov.lk/tomato" });
   });
 });

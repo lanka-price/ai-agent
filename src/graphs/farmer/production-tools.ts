@@ -12,10 +12,26 @@ import { LankaPriceStateSchema } from "../../schemas/state.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
 import { resolvePlace } from "./locations.js";
-import type { FarmerTools, ToolContext, ToolEnvelope } from "./types.js";
+import { searchText, selectEvidence, type RetrievalNeed } from "./relevance.js";
+import type { FarmerTools, ToolContext, ToolEnvelope, ToolExecutionRecord } from "./types.js";
 
 const archiveCache = new Map<string, { at: number; envelope: ToolEnvelope }>();
 const ARCHIVE_TTL_MS = 10 * 60 * 1000;
+
+function districtFrom(prior: ToolExecutionRecord[]): string | undefined {
+  const record = [...prior].reverse().find((item) => item.name === "resolve_location" && item.envelope.status === "OK");
+  const data = record?.envelope.data;
+  if (!data || typeof data !== "object" || !("district" in data)) return undefined;
+  const district = (data as { district?: unknown }).district;
+  return typeof district === "string" ? district : undefined;
+}
+
+function activeNeed(ctx: ToolContext): RetrievalNeed | undefined {
+  if (!ctx.need) return undefined;
+  const district = ctx.need.district || districtFrom(ctx.prior);
+  if (!district || district === ctx.need.district || ctx.need.query.includes(district)) return { ...ctx.need, district };
+  return { ...ctx.need, district, query: `${ctx.need.query} ${district}`.slice(0, 300) };
+}
 
 function readArchiveCache(key: string): ToolEnvelope | undefined {
   const row = archiveCache.get(key);
@@ -397,26 +413,42 @@ export const productionTools: FarmerTools = {
         case "get_agriculture_lesson_evidence":
         case "get_crop_guidance":
         case "get_crop_calendar": {
-          const query = String(args.query ?? args.topic ?? "");
-          const cacheKey = `${name}:${query}`;
+          const need = activeNeed(ctx);
+          const query = searchText(String(args.query ?? args.topic ?? ""), need);
+          const cacheKey = `${name}:${query}:${need?.location ?? ""}:${need?.district ?? ""}`;
           const cached = readArchiveCache(cacheKey);
           if (cached) return cached;
-          const hits = keepOfficial(await rag.search({ query, topK: 6 })).slice(0, 4);
-          if (!hits.length) return { status: "NO_DATA", warnings: ["Nothing in the ingested bulletins matched."], nextActions: ["discover_sources"], meta: { tool: name, latencyMs: 0 } };
+          const hits = keepOfficial(await rag.search({ query, topK: 8 }));
+          const kept = await selectEvidence(hits.map((hit) => ({
+            id: hit.evidenceId,
+            title: hit.title,
+            text: hit.text,
+            source: hit.sourceOrganization,
+            url: hit.url,
+          })), need, ctx.judgeEvidence);
+          if (!kept.length) return { status: "NO_DATA", warnings: ["No archived page matched this place and question."], meta: { tool: name, latencyMs: 0 } };
           const envelope: ToolEnvelope = {
             status: "OK",
             data: {
-              note: "Evidence blocks only. These are not a crop recommendation.",
-              blocks: hits.slice(0, ctx.budgets.maxEvidenceBlocks).map((hit) => ({ id: hit.evidenceId, title: hit.title, source: hit.sourceOrganization, text: hit.text.slice(0, 500), url: hit.url })),
+              note: "Matching evidence only. These blocks are not a crop recommendation.",
+              blocks: kept.slice(0, 3).map((hit) => ({
+                id: hit.id,
+                title: hit.title,
+                source: hit.source,
+                text: hit.text.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 280),
+                url: typeof hit.url === "string" ? hit.url : undefined,
+                relevanceType: hit.relevance.relevanceType,
+              })),
             },
-            evidenceRefs: hits.map((hit) => hit.evidenceId),
+            evidenceRefs: kept.map((hit) => hit.id),
             meta: { tool: name, latencyMs: 0 },
           };
           archiveCache.set(cacheKey, { at: Date.now(), envelope });
           return envelope;
         }
         case "discover_sources": {
-          const query = String(args.query);
+          const need = activeNeed(ctx);
+          const query = searchText(String(args.query), need);
           const hits = await search.search(query, 6);
           const freshnessMatters = args.freshnessMatters === true;
           const candidates = hits.map((hit) => {
@@ -437,9 +469,17 @@ export const productionTools: FarmerTools = {
               snippet: hit.snippet?.slice(0, 180),
               rank: relevanceScore * 2 + hit.authorityScore + ageBoost,
             };
-          }).filter((candidate) => !isFixtureReference(candidate)).sort((a, b) => b.rank - a.rank).slice(0, 5).map(({ rank: _rank, ...candidate }) => candidate);
-          if (!candidates.length) return { status: "NO_DATA", warnings: ["No source candidates."], nextActions: ["answer with the limitation that no source was found"], meta: { tool: name, latencyMs: 0 } };
-          return { status: "OK", data: { candidates }, meta: { tool: name, latencyMs: 0 } };
+          }).filter((candidate) => !isFixtureReference(candidate)).sort((a, b) => b.rank - a.rank);
+          const kept = await selectEvidence(candidates.map((candidate) => ({
+            id: candidate.url,
+            title: candidate.title,
+            text: candidate.snippet ?? "",
+            source: candidate.organization,
+          })), need, ctx.judgeEvidence);
+          const allowed = new Set(kept.map((item) => item.id));
+          const visible = candidates.filter((candidate) => !need || allowed.has(candidate.url)).slice(0, 3).map(({ rank: _rank, ...candidate }) => candidate);
+          if (!visible.length) return { status: "NO_DATA", warnings: ["No source matched this place and question."], meta: { tool: name, latencyMs: 0 } };
+          return { status: "OK", data: { candidates: visible }, meta: { tool: name, latencyMs: 0 } };
         }
         case "inspect_source": {
           const url = String(args.url);
@@ -447,11 +487,20 @@ export const productionTools: FarmerTools = {
           if (policy.decision === "REJECTED") return { status: "ERROR", warnings: ["That address is not allowed."], meta: { tool: name, latencyMs: 0 } };
           const fetched = await fetcher.fetch(url, { timeoutMs: 8000, maxRetries: 0, maxSizeInBytes: 1_000_000 });
           if (!fetched.html) return { status: "ERROR", warnings: [fetched.error || "The page could not be read."], nextActions: ["inspect a different source"], meta: { tool: name, latencyMs: 0 } };
-          const blocks = selectBlocks(htmlToBlocks(fetched.html, url), String(args.query), ctx.budgets.maxEvidenceBlocks).map((block) => ({
+          const selected = selectBlocks(htmlToBlocks(fetched.html, url), searchText(String(args.query), activeNeed(ctx)), ctx.budgets.maxEvidenceBlocks);
+          const need = activeNeed(ctx);
+          const kept = await selectEvidence(selected.map((block) => ({
+            id: block.id,
+            title: block.headingPath?.join(" "),
+            text: block.text ?? "",
+          })), need, ctx.judgeEvidence);
+          const allowed = new Set(kept.map((item) => item.id));
+          const blocks = selected.filter((block) => !need || allowed.has(block.id)).slice(0, 3).map((block) => ({
             id: block.id,
             type: block.type,
             headingPath: block.headingPath,
-            text: block.text?.slice(0, 500),
+            text: block.text?.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 280),
+            url,
             table: block.table,
             relevance: block.relevance,
           }));

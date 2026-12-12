@@ -58,6 +58,16 @@ export abstract class LangChainStructuredModelProvider implements IModelProvider
     return `You are the semantic reasoning layer for a Sri Lankan agriculture system. ${task}\nReturn only schema-valid facts. Never invent database values, sources, weather, diagnoses, or causal evidence. Unknowns must remain explicit.\nINPUT:\n${JSON.stringify(payload)}`;
   }
 
+  /** Schema-validated model call. The caller writes the task. This does not pick tools. */
+  public async completeStructured<T>(schema: z.ZodType<T>, task: string, payload: unknown): Promise<T> {
+    const raw = await invokeStructuredWithRetry(
+      this.fast.withStructuredOutput(schema),
+      this.prompt(task, payload),
+      { taskName: `completeStructured[${this.providerName}]`, budget: this.budget, maxRetries: 0 },
+    );
+    return schema.parse(raw);
+  }
+
   async understandIntent(userMessage: string, userContext?: unknown): Promise<IntentUnderstandingResult> {
     const raw = await invokeStructuredWithRetry(
       this.fast.withStructuredOutput(IntentUnderstandingResultSchema),

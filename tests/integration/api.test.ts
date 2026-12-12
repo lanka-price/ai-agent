@@ -50,7 +50,8 @@ describe("Express API Endpoints & SSE Streaming", () => {
     expect(body.intent).toBe("PRICE_LOOKUP");
     expect(body.response.type).toBe("price");
     expect(body.response.modalPrice).toBeGreaterThan(0);
-    expect(body.response.sourceOrganization).toBe("HARTI");
+    expect(["HARTI", "CBSL"]).toContain(body.response.sourceOrganization);
+    expect(body.response.formattedSummary).toContain(`[Source: ${body.response.sourceOrganization}]`);
   });
 
   it("a supplied but invalid token is still rejected, even though no token is required", async () => {

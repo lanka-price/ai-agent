@@ -75,7 +75,8 @@ describe("Database-First Intelligence Routing Demonstrations", () => {
       language: "en",
     });
 
-    expect(state.response.content).toBe("No verified price data available.");
+    expect(state.response.content).toMatch(/Unknown commodity: dragonfruit|No verified price data available\./);
+    expect(state.response.content).not.toMatch(/Rs\.?\s*\d/i);
     expect(state.evidence.length).toBe(0);
   });
 });

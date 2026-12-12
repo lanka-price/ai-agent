@@ -32,12 +32,20 @@ export function toolGoal(name: string, args: Record<string, unknown>, language: 
     if (name === "get_price_history") return where ? `${where} සඳහා පැරණි මිල බලමින් පවතී` : "පැරණි මිල බලමින් පවතී";
     if (name === "compare_periods") return where ? `${where} කාල සංසන්දනය කරමින් පවතී` : "කාල සංසන්දනය කරමින් පවතී";
     if (name === "get_market_statistics") return where ? `${where} මිල අසාමාන්‍යද කියා බලමින් පවතී` : "මිල අසාමාන්‍යද කියා බලමින් පවතී";
+    if (name === "resolve_location") return "ස්ථානය හඳුනාගනිමින් පවතී";
+    if (name === "get_crop_guidance" || name === "get_crop_calendar" || name === "search_rag") return "නිල වගා තොරතුරු සොයමින් පවතී";
+    if (name === "discover_sources" || name === "inspect_source") return "අදාළ මූලාශ්‍ර පරීක්ෂා කරමින් පවතී";
+    if (name === "get_weather_data") return "කාලගුණ වාර්තාව බලමින් පවතී";
   }
   if (language === "ta") {
     if (name === "get_current_price") return where ? `${where} அதிகாரப்பூர்வ விலையைப் பார்க்கிறோம்` : "அதிகாரப்பூர்வ விலையைப் பார்க்கிறோம்";
     if (name === "get_price_history") return where ? `${where} பழைய விலைகளைப் பார்க்கிறோம்` : "பழைய விலைகளைப் பார்க்கிறோம்";
     if (name === "compare_periods") return where ? `${where} கால ஒப்பீடு செய்யப்படுகிறது` : "கால ஒப்பீடு செய்யப்படுகிறது";
     if (name === "get_market_statistics") return where ? `${where} விலை அசாதாரணமா என்று பார்க்கிறோம்` : "விலை அசாதாரணமா என்று பார்க்கிறோம்";
+    if (name === "resolve_location") return "இடத்தை அடையாளம் காண்கிறோம்";
+    if (name === "get_crop_guidance" || name === "get_crop_calendar" || name === "search_rag") return "அதிகாரப்பூர்வ சாகுபடி குறிப்புகளைத் தேடுகிறோம்";
+    if (name === "discover_sources" || name === "inspect_source") return "பொருத்தமான ஆதாரங்களைப் பார்க்கிறோம்";
+    if (name === "get_weather_data") return "வானிலைப் பதிவைப் பார்க்கிறோம்";
   }
   switch (name) {
     case "get_current_price":

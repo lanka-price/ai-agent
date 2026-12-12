@@ -4,9 +4,25 @@ import { createModelProvider } from "../../models/runtime-provider.js";
 import { LangChainStructuredModelProvider } from "../../models/providers/base.js";
 import { StructuredOutputFailureError } from "../../models/structured-output.js";
 import { LangChainToolChat } from "./chat.js";
+import { recallFocus, resolveFocus } from "./conversation.js";
 import { runFarmerAgent } from "./graph.js";
 import { productionTools } from "./production-tools.js";
+import { explicitPriceTarget } from "./references.js";
+import type { EvidenceExcerpt, JudgedRelevance, RetrievalNeed } from "./relevance.js";
+import { answerLanguage, FarmerUnderstandingSchema, withSessionLocation, type FarmerUnderstanding } from "./understanding.js";
 import { CAPABILITY_GROUPS, type CapabilityGroup, type FarmerInput, type FarmerOutput, type ToolCallingChat } from "./types.js";
+
+const EvidenceJudgementSchema = z.object({
+  items: z.array(z.object({
+    id: z.string(),
+    relevant: z.boolean(),
+    relevanceType: z.enum(["direct", "supporting", "background", "irrelevant"]),
+    matchedEntities: z.array(z.string()).default([]),
+    matchedNeeds: z.array(z.string()).default([]),
+  })),
+});
+
+const UNDERSTAND_TASK = "Read the farmer's message exactly as written. It may be English, Sinhala, Tamil, Singlish, or mixed. Do not translate it into a different question. Put a standard English place or crop name in location or crop when you recognize one. Leave those strings empty when absent. informationNeeds must be one to three short English phrases that include the place and the task, not the single word agriculture. cardRelevant is true only when the question is about the open price card. A question about what to grow, a crop problem, or the weather is never about the price card. clearEnough is false only when the task or the subject cannot be told. Use previousLocation only when this message continues that place.";
 
 let cachedChat: ToolCallingChat | undefined;
 
@@ -32,12 +48,72 @@ const selectSpec = {
   schema: z.object({ groups: z.array(z.enum(["MARKET", "WEATHER", "CROP", "RESEARCH", "LEARNING"])).min(1).max(5) }),
 };
 
+async function interpret(provider: LangChainStructuredModelProvider, input: FarmerInput): Promise<FarmerUnderstanding | undefined> {
+  const remembered = recallFocus(input.sessionId);
+  const raw = await provider.completeStructured(FarmerUnderstandingSchema, UNDERSTAND_TASK, {
+    message: input.message,
+    appLanguage: input.language ?? "en",
+    openCard: input.screen ?? null,
+    previousLocation: remembered.location ?? "",
+    previousTask: remembered.task ?? "",
+    previousCommodity: remembered.commodity ?? "",
+    previousMarket: remembered.market ?? "",
+  });
+  const interpretation = withSessionLocation(FarmerUnderstandingSchema.parse(raw), remembered, input.message);
+  const focus = resolveFocus(input.message, input.screen, input.sessionId);
+  if (interpretation.task === "general_followup" && focus.commodity && (focus.cardApplies || focus.analysis !== "none" || focus.explicitMarket)) {
+    return {
+      ...interpretation,
+      task: focus.analysis === "none" ? "price_lookup" : "price_comparison",
+      commodity: focus.commodity,
+      market: focus.market ?? "",
+      cardRelevant: focus.cardApplies,
+      clearEnough: Boolean(focus.market),
+    };
+  }
+  return interpretation;
+}
+
+function judgeWith(provider: LangChainStructuredModelProvider): (items: EvidenceExcerpt[], need: RetrievalNeed) => Promise<JudgedRelevance[] | undefined> {
+  return async (items, need) => {
+    const raw = await provider.completeStructured(
+      EvidenceJudgementSchema,
+      "Decide whether each excerpt helps answer the farmer's message. An official page about a different district, a data framework, a university homepage, or generic land preparation is irrelevant or background. Background is not relevant. Do not treat authority as relevance.",
+      {
+        message: need.originalMessage,
+        task: need.task,
+        location: need.location ?? "",
+        district: need.district ?? "",
+        needs: need.informationNeeds,
+        excerpts: items.map((item) => ({ id: item.id, title: item.title ?? "", text: item.text.slice(0, 400) })),
+      },
+    );
+    return EvidenceJudgementSchema.parse(raw).items;
+  };
+}
+
 export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutput> {
+  const started = Date.now();
   const chat = chatForRequest();
   const filter = process.env.FARMER_CAPABILITY_FILTER === "on";
-  const output = await runFarmerAgent(input, {
+  let request = input;
+  let judgeEvidence: ReturnType<typeof judgeWith> | undefined;
+  if (!explicitPriceTarget(input.message, input.screen)) {
+    const provider = createModelProvider();
+    if (provider instanceof LangChainStructuredModelProvider) {
+      try {
+        const understanding = await interpret(provider, input);
+        request = { ...input, understanding, language: answerLanguage(understanding, input.language ?? "en") };
+        judgeEvidence = judgeWith(provider);
+      } catch (error) {
+        logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Farmer request understanding failed");
+      }
+    }
+  }
+  const output = await runFarmerAgent(request, {
     chat,
     tools: productionTools,
+    judgeEvidence,
     selectCapabilities: filter
       ? async (message) => {
           const decision = await chat.decide({
@@ -53,6 +129,24 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
         }
       : undefined,
   });
-  logger.info({ requestId: output.requestId, intent: output.intent, tools: output.toolTrace, tokens: output.usage, semantic: output.semantic }, "Farmer agent finished");
+  logger.info({
+    requestId: output.requestId,
+    intent: output.intent,
+    tools: output.toolTrace,
+    tokens: output.usage,
+    semantic: output.semantic,
+    elapsedMs: Date.now() - started,
+    decisions: output.decideToolCounts.length,
+    stopReason: output.execution.stopReason,
+    understanding: request.understanding && {
+      userLanguage: request.understanding.userLanguage,
+      task: request.understanding.task,
+      location: request.understanding.location,
+      crop: request.understanding.crop,
+      temporalKind: request.understanding.temporalKind,
+      outputLanguage: output.language,
+      cardRelevant: request.understanding.cardRelevant,
+    },
+  }, "Farmer agent finished");
   return output;
 }

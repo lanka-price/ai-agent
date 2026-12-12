@@ -6,6 +6,8 @@ export type AnalysisKind = "unusual" | "year" | "recent" | "none";
 export interface ConversationFocus {
   commodity?: string;
   market?: string;
+  location?: string;
+  task?: string;
 }
 
 export interface ResolvedFocus extends ConversationFocus {
@@ -50,6 +52,8 @@ export function rememberFocus(sessionId: string | undefined, focus: Conversation
   memory.set(sessionId, {
     commodity: focus.commodity ?? previous.commodity,
     market: focus.market ?? previous.market,
+    location: focus.location ?? previous.location,
+    task: focus.task ?? previous.task,
   });
 }
 

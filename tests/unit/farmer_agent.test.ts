@@ -61,6 +61,11 @@ describe("farmer agent", () => {
     if (output.response.type === "price") expect(output.response.modalPrice).toBe(412);
     expect(output.toolTrace).toEqual(["get_current_price"]);
     expect(output.decideToolCounts).toEqual([]);
+    expect(output.execution).toEqual({
+      nodes: ["prepare_request", "deterministic_execute", "compose_response"],
+      edges: ["prepare_request->deterministic_execute", "deterministic_execute->compose_response"],
+      stopReason: "exact_price_resolved",
+    });
   });
 
   it("uses the open card for 'this price' and ignores it for a Badulla planting question", async () => {
@@ -153,11 +158,16 @@ describe("farmer agent", () => {
     expect(missed.decideToolCounts).toEqual([0, 1, 2, 3, 4]);
     expect(missed.toolTrace).toEqual(["get_price_history", "get_market_statistics", "search_rag", "discover_sources"]);
     expect(missed.toolTrace[0]).not.toBe("discover_sources");
+    expect(missed.execution.stopReason).toBe("model_answer_ready");
+    expect(missed.execution.edges).toContain("execute_tools->agent");
+    expect(missed.execution.nodes.at(-2)).toBe("verify");
+    expect(missed.execution.nodes.at(-1)).toBe("compose_response");
 
     const hit = await run("OK");
     expect(hit.toolTrace).toEqual(["get_price_history", "get_market_statistics", "search_rag"]);
     expect(hit.toolTrace).not.toContain("discover_sources");
     expect(hit.decideToolCounts).toEqual([0, 1, 2, 3]);
+    expect(hit.execution.nodes.filter((node) => node === "execute_tools")).toHaveLength(3);
   });
 
   it("lets the model hand a crop symptom to the crop workflow", async () => {

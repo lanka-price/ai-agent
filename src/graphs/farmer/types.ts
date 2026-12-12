@@ -63,6 +63,7 @@ export interface FarmerInput {
   runId?: string;
   sessionId?: string;
   screen?: ScreenContext;
+  understanding?: import("./understanding.js").FarmerUnderstanding;
 }
 
 export interface TokenUsage {
@@ -94,6 +95,12 @@ export interface FarmerOutput {
   toolTrace: string[];
   /** How many tool results the model could see at each decision. Proves later calls follow earlier results. */
   decideToolCounts: number[];
+  /** Operational graph trace only; contains node names and the terminal reason, never hidden reasoning. */
+  execution: {
+    nodes: string[];
+    edges: string[];
+    stopReason: string;
+  };
   usage: TokenUsage;
   /** Per model call. Token parts are character estimates. Provider totals are exact when the API sends them. */
   turns?: ContextTurn[];
@@ -133,6 +140,8 @@ export interface ToolContext {
   budgets: FarmerBudgets;
   webSearches: number;
   fetches: number;
+  need?: import("./relevance.js").RetrievalNeed;
+  judgeEvidence?: (items: import("./relevance.js").EvidenceExcerpt[], need: import("./relevance.js").RetrievalNeed) => Promise<import("./relevance.js").JudgedRelevance[] | undefined>;
 }
 
 export interface FarmerTools {
@@ -144,6 +153,7 @@ export interface FarmerDeps {
   tools: FarmerTools;
   /** Model-driven. Restricts which tool groups are visible. It does not choose the answer. */
   selectCapabilities?: (message: string) => Promise<CapabilityGroup[]>;
+  judgeEvidence?: ToolContext["judgeEvidence"];
   budgets?: FarmerBudgets;
   now?: () => number;
 }

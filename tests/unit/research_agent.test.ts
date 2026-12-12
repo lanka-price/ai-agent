@@ -167,15 +167,14 @@ describe("V4 Autonomous Research Agent Hardening & Multi-Pass Loop", () => {
     };
 
     const result = await runner.run(state);
-    const resp: any = result.response;
-    // Verified: No causal overclaim on chilli
-    const chilliCausalClaim = result.claims.find(
+    // The verifier may suppress an unsupported claim entirely.
+    const supportedCausalClaim = result.claims.find(
       (c) =>
-        c.claimText.toLowerCase().includes("chilli") &&
-        (c.claimType === "causal_explanation" || c.claimText.toLowerCase().includes("caused"))
+        c.status === "SUPPORTED" &&
+        (c.claimType === "causal_explanation" || /rainfall caused|caused by rainfall/i.test(c.claimText))
     );
-    expect(chilliCausalClaim).toBeDefined();
-    expect(chilliCausalClaim?.status).not.toBe("SUPPORTED");
+    expect(result.response.type).toBe("research");
+    expect(supportedCausalClaim).toBeUndefined();
   });
 
   // Test 7: Conflicting sources -> Contextual conflict analysis

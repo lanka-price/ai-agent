@@ -28,9 +28,9 @@ Express  /api/ai/query
           answer + report blocks
 ```
 
-An exact question such as "What is today's tomato price in Dambulla?" does not call a model. Ambiguous crop or market names return `type: "clarification"` with tappable options. Other questions call the configured model with the tools for that question. The model picks the next tool after it has seen the previous result. `decideToolCounts` in tests records that.
+An exact question such as "What is today's tomato price in Dambulla?" does not call a model. Ambiguous crop or market names return `type: "clarification"` with tappable options. For other requests the configured structured provider reads the original message and returns validated task, language, place, crop, time and information needs. Singlish answers use Sinhala. The graph filters tool schemas and lets each tool result inform the model's next call. Tests assert node and edge traces, termination reasons, and how many tool results each decision saw.
 
-Screen context is sent as "what was on screen." It is used only when the question says this, that, or it. A Tomato/Dambulla card does not become the subject of a Badulla cultivation question.
+Screen context describes the open price card. Explicit crop and market mentions take priority, and a referenced card can resolve a price question. Cultivation and weather turns use their own place, with conversation context available for follow-ups.
 
 ## Tools
 
@@ -60,6 +60,8 @@ HTML is cleaned, split into heading, paragraph, list, and table blocks, and rank
 Each tool result is stored in full on the execution record. The next model turn receives `compactToolContent`: sentence-bounded text stopped near 240 characters, plus scope and authority. Older tool messages are folded to the place, the direction, and up to two summaries. The latest round stays intact.
 
 Successful archive searches are cached in process for 10 minutes. Misses are not cached. Page fetches use the fetch engine cache.
+
+Retrieval uses a separate objective built from the interpreted question and any resolved district. The place and task relevance checks run before selected excerpts reach the agent, with optional model reranking of eligible evidence. Farmer-facing evidence is capped at three excerpts, and source links and PDF page numbers are separate fields.
 
 `decideClaim` checks one record when more than one record is available. A claim is supported only when one record covers its content words, has the same polarity, and has a compatible scope. A place-plus-zone claim is not checked against a record scoped only to an administrative boundary. A price row plus a rain row does not support "rain caused the price." Symptoms do not confirm a virus. A treatment instruction has to keep the crop and disease named in the source. "Not suitable" against "recommended" is `CONTRADICTED`, not a generic miss.
 
@@ -103,6 +105,10 @@ Budgets: 6 iterations, 8 tool calls, 2 web searches, 3 page reads, 6 evidence bl
 Public `/api/ai/query` accepts an optional JWT and rejects an invalid one. Crop sessions use their own token. MCP and ingestion are not on the farmer tool list. Scraped pages are data. Their text is not executed.
 
 Observed `price` rows are not rewritten by this agent. No production schema change is included.
+
+## Price dataset audit
+
+The September production inspection recorded 809,599 rows. The current configured Supabase Data API returned 505,264 rows via an exact, read-only count. The December integration test records the quarantine of 242,130 HARTI rows with a synthetic signature while official PDFs await re-parsing. That documented quarantine explains part of the difference between the two snapshots. The remaining net change has not been reconciled against a migration or ingestion ledger.
 
 ## Tests
 

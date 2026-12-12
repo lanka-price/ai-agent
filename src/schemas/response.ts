@@ -212,6 +212,7 @@ export const AnswerResponseSchema = z.object({
     source: z.string().optional(),
     url: z.string().optional(),
     caption: z.string().optional(),
+    page: z.union([z.string(), z.number()]).optional(),
   })).optional(),
   dataFreshness: z.string().optional(),
 });

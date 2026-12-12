@@ -5,7 +5,7 @@ export type ReportBlock =
   | { type: "text"; text: string }
   | { type: "metric"; label: string; value: string }
   | { type: "table"; headers: string[]; rows: string[][] }
-  | { type: "evidence"; id: string; summary: string; source?: string }
+  | { type: "evidence"; id: string; summary: string; source?: string; url?: string; page?: string | number }
   | { type: "image"; url: string; caption?: string; source?: string }
   | { type: "warning"; text: string };
 
@@ -20,9 +20,6 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
     if (record.envelope.status !== "OK") continue;
     const data = asRecord(record.envelope.data);
     if (!data) continue;
-    if (typeof data.name === "string" && typeof data.province === "string") {
-      blocks.push({ type: "text", text: `${data.name} is in ${String(data.district ?? "")} District, ${data.province} Province.` });
-    }
     if (typeof data.modalPrice === "number") {
       const unit = typeof data.unit === "string" ? data.unit.replace(/^rs\.?\s*\/?/i, "") || "kg" : "kg";
       blocks.push({ type: "metric", label: String(data.commodity ?? data.market ?? "Observed price"), value: `Rs. ${data.modalPrice}/${unit}` });
@@ -38,8 +35,15 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
           headers: table.headers.map(String),
           rows: (table.rows as unknown[]).slice(0, 6).map((row) => Array.isArray(row) ? row.map(String) : []),
         });
-      } else if (typeof block.text === "string" && block.text.trim() && !isFixtureReference({ url: typeof block.url === "string" ? block.url : undefined, title: typeof block.title === "string" ? block.title : undefined, text: block.text }) && !/^Column \d+\b/.test(block.text)) {
-        blocks.push({ type: "evidence", id: String(block.id ?? record.id), summary: block.text.slice(0, 240), source: typeof block.source === "string" ? block.source : record.name });
+      } else if (typeof block.text === "string" && block.text.trim() && block.relevanceType !== "background" && block.relevanceType !== "irrelevant" && !isFixtureReference({ url: typeof block.url === "string" ? block.url : undefined, title: typeof block.title === "string" ? block.title : undefined, text: block.text }) && !/^Column \d+\b/.test(block.text)) {
+        const summary = block.text.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 140);
+        blocks.push({
+          type: "evidence",
+          id: String(block.id ?? record.id),
+          summary,
+          source: typeof block.source === "string" ? block.source : typeof block.title === "string" ? block.title : record.name,
+          url: typeof block.url === "string" ? block.url : undefined,
+        });
       }
     }
     const pages = Array.isArray(data.pages) ? data.pages : [];
@@ -47,7 +51,14 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
       const page = asRecord(item);
       if (!page || typeof page.text !== "string") continue;
       if (isFixtureReference({ title: typeof data.title === "string" ? data.title : undefined, text: page.text })) continue;
-      blocks.push({ type: "evidence", id: `p${String(page.pageNumber ?? "")}`, summary: page.text.slice(0, 240), source: typeof data.title === "string" ? data.title : record.name });
+      blocks.push({
+        type: "evidence",
+        id: `p${String(page.pageNumber ?? "")}`,
+        summary: page.text.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 140),
+        source: typeof data.title === "string" ? data.title : record.name,
+        url: typeof data.url === "string" ? data.url : undefined,
+        page: typeof page.pageNumber === "number" || typeof page.pageNumber === "string" ? page.pageNumber : undefined,
+      });
     }
     const images = Array.isArray(data.images) ? data.images : [];
     for (const item of images.slice(0, 3)) {
@@ -57,5 +68,14 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
     }
   }
   for (const line of limitations) blocks.push({ type: "warning", text: line });
-  return blocks.slice(0, 12);
+  const seen = new Set<string>();
+  const unique = blocks.filter((block) => {
+    const key = "text" in block ? block.text : "summary" in block ? block.summary : "value" in block ? block.value : block.type;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const evidence = unique.filter((block) => block.type === "evidence").slice(0, 3);
+  const rest = unique.filter((block) => block.type !== "evidence");
+  return [...rest.filter((block) => block.type === "metric"), ...evidence, ...rest.filter((block) => block.type === "warning" || block.type === "image" || block.type === "table")].slice(0, 8);
 }

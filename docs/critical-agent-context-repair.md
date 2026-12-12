@@ -83,3 +83,78 @@ C3 spent more tokens because the model called several tools before the final sen
 - Gemini: the free-tier quota is exhausted. Production is DeepSeek. A local process with no `MODEL_PROVIDER` would select Gemini because that key is present, and that call returns 429. The acceptance run set `MODEL_PROVIDER=deepseek` for the local process and the VM already runs DeepSeek. There was no switch of the production provider.
 
 The Keppetipola board still shows a short crop list because the HARTI vegetable parser keeps only pages 2–4 and an exact English name match. That scraper was diagnosed earlier and was not part of this repair.
+
+## Singlish and retrieval relevance repair
+
+Verdict: **SINGLISH_RELEVANCE_REPAIR_VERIFIED_WITH_EXTERNAL_BLOCKERS**
+
+DeepSeek now sees the farmer's sentence unchanged, reads it as a cultivation question about Welimada, and answers in Sinhala or Tamil. The open Carrot/Keppetipola card does not become the subject. Irrelevant agriculture pages are dropped before the answer. The phone screen was not opened: no Android device or emulator was attached, and this build is not on the production service yet.
+
+### Root causes
+
+The Singlish sentence never matched the English grow/plant patterns, so the open-ended path only offered generic research tools and still treated the open price card as the thing being discussed. Search then ranked any official agriculture page. Authority was treated as relevance, so an Anuradhapura meeting, an interoperability framework, low-country paddy text, a university Crop Science page, and a Latin America FAO project could all surface for Welimada. The composer added the district sentence twice, pasted raw chunks into the chat, and the progress lines were the English tool names.
+
+### What changed
+
+The original message is sent to DeepSeek as written. A structured reading comes back first: language, task, place, crop, time, and the information need. Code checks that object. It does not translate Singlish with a word list. Singlish is answered in Sinhala. Tamil is answered in Tamil. A grow, disease, or weather question ignores the open price card. A follow-up such as "carrot hodada?" stays on the cultivation place from the session when the new message is not about price.
+
+`resolve_location` runs with the place the model named. A one-letter slip such as Walimada resolves to Welimada only when exactly one gazetteer name is that close. Search text is rebuilt from the place, the district, and the information need. A chunk is kept only when it matches that place or district, or it is a Sri Lankan cultivation note that matches the need. A page about another district, or a foreign project that never mentions Sri Lanka or the place, is dropped even if the publisher is official. At most three evidence cards are built, each summary is 140 characters, and URLs are stripped. The location sentence is not added again as a report block. Progress for a Sinhala answer uses the Sinhala step lines.
+
+No production document was deactivated. The price table was not written.
+
+### Files
+
+- `src/graphs/farmer/understanding.ts`, `relevance.ts`, `answer-quality.ts` (new)
+- `src/graphs/farmer/runtime.ts`, `graph.ts`, `prompt.ts`, `production-tools.ts`, `report.ts`, `progress.ts`, `locations.ts`, `conversation.ts`, `references.ts`, `types.ts`
+- `src/models/providers/base.ts`
+- `tests/unit/retrieval_relevance.test.ts`, `tests/unit/documents_images_report.test.ts`
+- `tests/model-integration/singlish-live.ts`, `singlish-followup.ts`, `singlish-tamil.ts`
+- `frontend/mobile/src/screens/AskAboutPriceScreen.tsx` — evidence cards stay collapsed and the list stops at three
+
+### Retrieval benchmark
+
+Labeled fixture, code gate only. Two directly relevant notes (Welimada vegetables, Badulla planting calendar) and five irrelevant ones (Anuradhapura meeting, interoperability framework, low-country wet-zone paddy, Crop Science homepage, Venezuela / Latin America FAO project).
+
+| Measure | Result |
+| --- | --- |
+| Precision@3 | 2/3 |
+| Precision@5 | 2/5 |
+| MRR | 1 |
+| NDCG@3 | 1 |
+| Precision of excerpts kept for the answer | 1 (only the two relevant notes) |
+
+The live Welimada searches kept no chunk. The answer says the archive has no official guide for that place or district. That is the insufficient-evidence path. No Anuradhapura, framework, paddy, university, or Venezuela text remained in the answer.
+
+### Real model trace
+
+`MODEL_PROVIDER=deepseek`. No chain-of-thought. The Carrot / Keppetipola card was open for the cultivation turns.
+
+| Case | Request | Reading | Tools | Answer |
+| --- | --- | --- | --- | --- |
+| Man welimada me kale hadanda Hoda monada | `req_10ae80a4` | singlish, cultivation, Welimada, card ignored | resolve_location, get_crop_guidance, get_weather_data | Sinhala. No official guide for Welimada or Badulla. Weather unavailable. No rainfall guess. 3905 / 768 tokens. |
+| carrot hodada? (same session) | `req_a62f762a` | cultivation, Welimada, crop Carrot, card ignored | resolve_location, get_crop_guidance, get_weather_data | Sinhala. No official note on growing carrot in Welimada. The Keppetipola Rs. 575 price was not quoted. |
+| weather eka balala kiyanna | `req_7f196330` | weather, Welimada | get_weather_data | Sinhala. Weather record unavailable. Welimada kept. |
+| me price eka wedi da? (Big Onion, Narahenpita) | `req_10150f61` | price, card applies | get_current_price, get_market_statistics | Sinhala. Rs. 400/kg, median Rs. 240, percentile 90, historically high. |
+| What is today's tomato price in Dambulla? | `req_dc71e7dd` | fast path, no understanding call | get_current_price | Rs. 610/kg, CBSL wholesale, 2026-12-10. Tokens 0 / 0. |
+| වැලිමඩ මේ කාලේ වවන්න හොඳ මොනවාද? | `req_5b91ab53` | Sinhala, cultivation, Welimada, card ignored | resolve_location, get_crop_guidance, get_weather_data | Sinhala insufficient-evidence sentence. No English lead. No foreign project quote. |
+| Welimada la ippo enna panna nalladhu? | `req_d52c8fdd` | read as singlish, cultivation, Welimada, card ignored | resolve_location, get_crop_guidance, get_weather_data | Sinhala, under the Singlish-to-Sinhala policy. Place and task were still Welimada cultivation. |
+| Welimada-ல இப்போ என்ன பயிரிடலாம்? | `req_06f681bc` | Tamil, cultivation, Welimada, card ignored | resolve_location, get_crop_guidance, get_weather_data | Tamil insufficient-evidence sentence. Weather unavailable. |
+
+An earlier Sinhala run (`req_279f3f4d`) still quoted a Venezuela FAO project. The place gate now rejects a foreign project that does not mention Sri Lanka or the named place. `req_5b91ab53` is the run after that gate.
+
+`npx tsc --noEmit` passed. Vitest `retrieval_relevance`, `farmer_agent`, and `documents_images_report`: 20 tests passed. `resolvePlace("Walimada")` is Welimada and `resolvePlace("bdulla")` is Badulla.
+
+### Mobile runtime
+
+`adb devices` listed nothing. No emulator binary was available. The ask screen was not typed on a device, so there is no before or after screenshot.
+
+The local ask screen shows the answer first. Evidence is a collapsed card (source and a short preview, tap to expand), and at most three of those cards render. That UI change is only in the working tree. The production agent is still the previous deploy, so a phone pointed at it does not run this repair yet.
+
+### Remaining blockers
+
+- No Android device or emulator, so the typed mobile scenario was not clicked.
+- This repair is local. Production still serves the previous agent build.
+- Weather has no credential. The agent says so and does not invent rain or temperature.
+- The archive has no Welimada or Badulla cultivation guide that survives the relevance gate, so the cultivation answer cannot name a crop.
+- Gemini's free-tier quota is exhausted. These runs used DeepSeek. Production is already DeepSeek.
+- The HARTI vegetable parser gap is unchanged and was not part of this repair.

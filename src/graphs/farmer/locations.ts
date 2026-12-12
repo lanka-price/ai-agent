@@ -57,7 +57,23 @@ function labels(place: PlaceRecord): string[] {
   return [place.name, ...place.aliases].map((value) => value.toLocaleLowerCase("en"));
 }
 
-/** Exact name or alias match. Does not infer a growing zone. */
+function editDistance(left: string, right: string): number {
+  if (Math.abs(left.length - right.length) > 1) return 2;
+  const rows = Array.from({ length: left.length + 1 }, (_, index) => index);
+  for (let col = 1; col <= right.length; col += 1) {
+    let previous = rows[0];
+    rows[0] = col;
+    for (let row = 1; row <= left.length; row += 1) {
+      const current = rows[row];
+      const cost = left[row - 1] === right[col - 1] ? 0 : 1;
+      rows[row] = Math.min(rows[row] + 1, rows[row - 1] + 1, previous + cost);
+      previous = current;
+    }
+  }
+  return rows[left.length];
+}
+
+/** Exact name or alias match. A single one-letter slip still matches a town. It does not infer a growing zone. */
 export function resolvePlace(query: string): PlaceRecord | undefined {
   const tokens = query
     .toLocaleLowerCase("en")
@@ -72,5 +88,8 @@ export function resolvePlace(query: string): PlaceRecord | undefined {
     })
     .filter((item): item is { place: PlaceRecord; length: number } => Boolean(item))
     .sort((a, b) => b.length - a.length);
-  return ranked[0]?.place;
+  if (ranked[0]) return ranked[0].place;
+  const close = GAZETTEER.filter((place) => tokens.some((token) => token.length >= 6 && labels(place).some((name) => editDistance(token, name) === 1)));
+  const districts = new Set(close.map((place) => place.name));
+  return districts.size === 1 ? close[0] : undefined;
 }

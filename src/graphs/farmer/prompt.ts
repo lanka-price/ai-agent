@@ -1,4 +1,5 @@
-import { resolveFocus } from "./conversation.js";
+import { priceAnalysisKind, resolveFocus } from "./conversation.js";
+import { blank, cardIsSubject } from "./understanding.js";
 import type { FarmerInput } from "./types.js";
 
 export const FARMER_SYSTEM_PROMPT = `You are the Lanka Price farmer assistant. You choose the next tool. You do not invent prices, dates, weather, sources, or chemical doses.
@@ -15,12 +16,44 @@ When the farmer names a place, call resolve_location. That result only locates t
 
 State a relationship only when one tool fact states both sides. A place record plus a separate crop-zone sentence does not put that place in the zone. If suitability depends on a zone and no record maps the place to the zone, say that mapping is missing, or say "if the field is in that zone". Do not tell the farmer to spray or apply a chemical unless the same sentence keeps the crop and the disease the source named. Do not turn two separate events into a cause.
 
-When you have enough evidence, answer in the language named in the user message and do not call a tool. If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. For a symptom picture, call discover_images. An image is not a diagnosis. Say what is verified and what is missing. A price comparison uses price tools, not a document search.`;
+When you have enough evidence, answer in the language named in the user message and do not call a tool. If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. For a symptom picture, call discover_images. An image is not a diagnosis. Say what is verified and what is missing. A price comparison uses price tools, not a document search.
+
+When an interpretation is attached, follow that task. Search for the named place and the information need. Do not search for generic agriculture, food production, a framework, or another district. A cultivation question is not about the open price card. If weather is unavailable, say so. If no source matches the place, say the guidance is missing. Do not paste source paragraphs or raw web addresses.`;
 
 const LANGUAGE_NAME = { en: "English", si: "Sinhala", ta: "Tamil" } as const;
 
 export function farmerUserMessage(input: FarmerInput): string {
   const language = input.language ?? "en";
+  const understanding = input.understanding;
+  if (understanding) {
+    const cardSubject = cardIsSubject(understanding);
+    const card = input.screen?.commodityName
+      ? `Open card: ${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}. ${cardSubject ? "The question is about this price." : "The question is not about this price. Do not use this crop or market as the subject."}`
+      : "Open card: none.";
+    const place = blank(understanding.location);
+    const crop = blank(understanding.crop) || blank(understanding.commodity);
+    const priceAnalysis = priceAnalysisKind(input.message);
+    const isPrice = understanding.task === "price_lookup" || understanding.task === "price_comparison";
+    return [
+      `Language: ${language}. Write the final answer in ${LANGUAGE_NAME[language]}. Two to five short paragraphs. No raw web addresses.`,
+      `Farmer's message, unchanged: ${input.message}`,
+      `Interpretation: task ${understanding.task}; place ${place ?? "none"}; crop ${crop ?? "none"}; time ${understanding.temporalKind}.`,
+      `Information need: ${understanding.informationNeeds.join("; ")}`,
+      card,
+      isPrice && priceAnalysis === "unusual"
+        ? "Use get_market_statistics for a historical unusualness check when the crop and market are known."
+        : isPrice && (priceAnalysis === "year" || priceAnalysis === "recent")
+          ? "Use compare_periods for the requested calendar comparison when the crop and market are known."
+          : "",
+      understanding.clearEnough ? "The message is clear enough. Do not ask what they meant." : "The message is ambiguous. Ask one short question.",
+      understanding.task === "cultivation_recommendation"
+        ? "Work from the unresolved needs: locate the place when needed, seek place-applicable cultivation evidence, and use weather only when it materially helps. Let each tool result determine the next call. Stop when credible evidence is sufficient or exhausted. Do not recommend a crop that is absent from the evidence."
+        : "",
+      understanding.task === "weather"
+        ? "Call get_weather_data for the place. If it is UNAVAILABLE, say weather is unavailable. Do not search documents instead."
+        : "",
+    ].filter(Boolean).join("\n");
+  }
   const focus = resolveFocus(input.message, input.screen, input.sessionId);
   const card = input.screen?.commodityName
     ? `Open card: ${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}. The card names the record. Read the price from a tool.`
