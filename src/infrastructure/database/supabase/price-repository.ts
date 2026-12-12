@@ -1,6 +1,7 @@
 import { PriceRepository } from "../../../application/ports/price-repository.js";
 import { ApplicationError, databaseUnavailable } from "../../../domain/errors.js";
 import { HistoryPage, HistoryQuery, PriceCoverage, PriceDimensions, PriceObservation } from "../../../domain/price.js";
+import { equivalentUnits } from "../../../domain/price-unit.js";
 import { getSupabasePublicClient } from "./client.js";
 
 interface HistoricalPriceRow {
@@ -52,7 +53,7 @@ function applyDimensions(builder: any, query: PriceDimensions): any {
   if (query.marketId !== undefined) result = result.eq("market_id", query.marketId);
   if (query.sourceId) result = result.eq("source_id", query.sourceId);
   if (query.priceType) result = result.eq("price_type", query.priceType);
-  if (query.unit) result = result.eq("unit", query.unit);
+  if (query.unit) result = result.in("unit", equivalentUnits(query.unit));
   if (query.date) result = result.lte("date", query.date);
   if (query.startDate) result = result.gte("date", query.startDate);
   if (query.endDate) result = result.lte("date", query.endDate);

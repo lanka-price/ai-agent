@@ -1,5 +1,6 @@
 import { PriceResponseSchema, type StructuredResponse } from "../../schemas/response.js";
 import type { Claim } from "../../schemas/claim.js";
+import { formatRupees } from "./price-format.js";
 
 export interface PriceFacts {
   productId: string;
@@ -27,18 +28,27 @@ export function isPriceFacts(value: unknown): value is PriceFacts {
   return typeof row.modalPrice === "number" && typeof row.productName === "string" && typeof row.marketName === "string";
 }
 
+function priceKind(facts: PriceFacts, language: "en" | "si" | "ta"): string {
+  const retail = facts.priceType === "retail";
+  if (language === "si") return retail ? "සිල්ලර" : "තොග";
+  if (language === "ta") return retail ? "சில்லறை" : "மொத்த";
+  return retail ? "retail" : "wholesale";
+}
+
 export function officialPriceSentence(facts: PriceFacts, language: "en" | "si" | "ta"): string {
   const source = facts.sourceOrganization || "HARTI";
   const when = facts.observedDate || facts.date;
+  const money = formatRupees(facts.modalPrice, facts.unit);
   const low = facts.minPrice ?? "unreported";
   const high = facts.maxPrice ?? "unreported";
+  const kind = priceKind(facts, language);
   if (language === "si") {
-    return `${facts.marketName} හි ${when} දින ${facts.productName} තොග මිල ${facts.unit} එකකට රු. ${facts.modalPrice} කි (පරාසය ${low}–${high}). [Source: ${source}]`;
+    return `${facts.marketName} හි ${when} දින ${facts.productName} ${kind} මිල ${money} කි (පරාසය ${low}–${high}). [Source: ${source}]`;
   }
   if (language === "ta") {
-    return `${facts.marketName} சந்தையில் ${when} அன்று ${facts.productName} மொத்த விலை ${facts.unit} ஒன்றுக்கு ரூ. ${facts.modalPrice} (வரம்பு ${low}–${high}). [Source: ${source}]`;
+    return `${facts.marketName} சந்தையில் ${when} அன்று ${facts.productName} ${kind} விலை ${money} (வரம்பு ${low}–${high}). [Source: ${source}]`;
   }
-  return `The official wholesale price for ${facts.productName} at ${facts.marketName} on ${when} is Rs ${facts.modalPrice}/${facts.unit} (range ${low}–${high}). [Source: ${source}]`;
+  return `The official ${kind} price for ${facts.productName} at ${facts.marketName} on ${when} is ${money} (range ${low}–${high}). [Source: ${source}]`;
 }
 
 export function priceResponse(facts: PriceFacts, language: "en" | "si" | "ta"): StructuredResponse {
@@ -67,7 +77,7 @@ export function priceResponse(facts: PriceFacts, language: "en" | "si" | "ta"): 
 export function priceClaim(facts: PriceFacts): Claim {
   return {
     id: `claim_${facts.productId}_${facts.marketId}`,
-    claimText: `${facts.productName} wholesale price at ${facts.marketName} is Rs ${facts.modalPrice}/${facts.unit} on ${facts.observedDate || facts.date}`,
+    claimText: `${facts.productName} ${facts.priceType === "retail" ? "retail" : "wholesale"} price at ${facts.marketName} is ${formatRupees(facts.modalPrice, facts.unit)} on ${facts.observedDate || facts.date}`,
     claimType: "factual_price",
     status: "SUPPORTED",
     matchedEvidenceIds: [`price:${facts.productId}:${facts.marketId}:${facts.date}`],

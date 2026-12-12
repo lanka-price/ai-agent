@@ -162,7 +162,8 @@ const sessionCache: Map<string, LankaPriceState> = new Map();
 app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimiter), async (req: Request, res: Response) => {
   const startTime = Date.now();
   try {
-    const { message, sessionId, language, context, runId } = QueryBodySchema.parse(req.body);
+    const { message, sessionId: suppliedSession, language, context, runId } = QueryBodySchema.parse(req.body);
+    const sessionId = suppliedSession || `sess_${randomUUID()}`;
 
     const resolvedContext = await resolveQueryContext(context);
     const output = await handleFarmerQuery({

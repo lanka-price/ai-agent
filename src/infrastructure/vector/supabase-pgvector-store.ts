@@ -2,6 +2,7 @@ import {
   EmbeddedChunk, VectorSearchQuery, VectorSearchResult, VectorStore, VectorStoreHealth,
 } from "../../application/ports/vector-store.js";
 import { config } from "../../config/index.js";
+import { isFixtureReference } from "../../ingestion/fixture-guard.js";
 import { getSupabaseServerClient } from "../database/supabase/client.js";
 
 function throwDatabase(operation: string, error: { message: string; code?: string } | null): never {
@@ -11,6 +12,9 @@ function throwDatabase(operation: string, error: { message: string; code?: strin
 export class SupabasePgVectorStore implements VectorStore {
   public async upsertChunks(chunks: EmbeddedChunk[]): Promise<void> {
     if (!chunks.length) return;
+    if (chunks.some((chunk) => isFixtureReference({ url: chunk.url, title: chunk.title, text: chunk.text }))) {
+      throw new Error("FIXTURE_NOT_ALLOWED");
+    }
     for (const chunk of chunks) {
       if (chunk.embedding.length !== config.embeddingDimensions) {
         throw new Error(`EMBEDDING_DIMENSION_MISMATCH: expected ${config.embeddingDimensions}, received ${chunk.embedding.length}.`);

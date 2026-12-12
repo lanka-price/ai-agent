@@ -5,6 +5,8 @@ import type { Intent } from "../../schemas/intent.js";
 import { AnswerResponseSchema, ClarificationResponseSchema, QuestionResponseSchema } from "../../schemas/response.js";
 import { NO_VERIFIED_PRICE_MESSAGE } from "../../tools/price/index.js";
 import { groupsForQuestion, toolByName, toolsFor } from "./catalog.js";
+import { spokenPriceAnalysis } from "./analysis-answer.js";
+import { applyPriceFocus, rememberFocus, resolveFocus } from "./conversation.js";
 import { emitProgress, toolGoal } from "./progress.js";
 import { FARMER_SYSTEM_PROMPT, farmerUserMessage } from "./prompt.js";
 import { explicitPriceTarget } from "./references.js";
@@ -36,6 +38,7 @@ interface RunBag {
   text: string;
   route: "agent" | "tools" | "verify" | "compose";
   lane: "deterministic" | "agent";
+  focus: ReturnType<typeof resolveFocus>;
   terminal?: FarmerOutput["response"];
   claims: FarmerOutput["claims"];
   evidence: Array<{ id: string; source?: string; note: string }>;
@@ -56,6 +59,25 @@ const Channel = Annotation.Root({
 
 function toolMessages(messages: FarmerMessage[]): number {
   return messages.filter((message) => message.role === "tool").length;
+}
+
+function withMarketTools(message: string, focus: ReturnType<typeof resolveFocus>): CapabilityGroup[] {
+  const groups = groupsForQuestion(message);
+  const followUp = focus.cardApplies || focus.analysis !== "none" || Boolean(focus.explicitMarket) || /\bwhat about\b/i.test(message);
+  if (focus.commodity && followUp && !groups.includes("MARKET")) return ["MARKET", ...groups];
+  return groups;
+}
+
+function bindPriceArgs(name: string, args: Record<string, unknown>, focus: ReturnType<typeof resolveFocus>): Record<string, unknown> {
+  return applyPriceFocus(name, args, focus);
+}
+
+const SUBJECT_TOOLS = new Set(["get_current_price", "get_price_history", "compare_periods", "get_market_statistics"]);
+
+function clarifySubject(language: "en" | "si" | "ta"): string {
+  if (language === "si") return "මොන බෝගයද, මොන වෙළඳපොළද? මිල වාර්තාවක් බැලීමට ඒ දෙකම ඕනෑ.";
+  if (language === "ta") return "எந்த பயிர், எந்த சந்தை? விலைப் பதிவைப் பார்க்க இரண்டும் வேண்டும்.";
+  return "Which crop and which market should I check?";
 }
 
 function intentFor(bag: RunBag): Intent {
@@ -81,6 +103,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     text: "",
     route: "agent",
     lane: "agent",
+    focus: resolveFocus(input.message, input.screen, input.sessionId),
     claims: [],
     evidence: [],
     iteration: 0,
@@ -101,7 +124,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           { role: "system", content: FARMER_SYSTEM_PROMPT },
           { role: "user", content: farmerUserMessage(input) },
         ],
-        capabilities: groupsForQuestion(input.message),
+        capabilities: withMarketTools(input.message, initial.focus),
       };
       bag.tasks = emitProgress(input.runId, [], "agent.started", { requestId: bag.requestId });
       return { bag };
@@ -111,7 +134,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       const target = explicitPriceTarget(input.message, input.screen);
       if (!target) return { bag: { ...bag, route: "compose" as const } };
       const taskId = "price_1";
-      bag.tasks = emitProgress(input.runId, [{ id: taskId, type: "get_current_price", goal: toolGoal("get_current_price", target), status: "running" }], "tool.started", { tool: "get_current_price" });
+      bag.tasks = emitProgress(input.runId, [{ id: taskId, type: "get_current_price", goal: toolGoal("get_current_price", target, language), status: "running" }], "tool.started", { tool: "get_current_price" });
       const started = now();
       const envelope = await deps.tools.call("get_current_price", target, {
         prior: [], language, budgets, webSearches: 0, fetches: 0,
@@ -119,7 +142,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       envelope.meta.latencyMs = envelope.meta.latencyMs || now() - started;
       bag.executed = [{ id: taskId, name: "get_current_price", args: target, envelope }];
       bag.toolTrace = ["get_current_price"];
-      bag.tasks = emitProgress(input.runId, [{ id: taskId, type: "get_current_price", goal: toolGoal("get_current_price", target), status: envelope.status === "OK" ? "complete" : "failed" }], "tool.completed", { tool: "get_current_price", status: envelope.status });
+      bag.tasks = emitProgress(input.runId, [{ id: taskId, type: "get_current_price", goal: toolGoal("get_current_price", target, language), status: envelope.status === "OK" ? "complete" : "failed" }], "tool.completed", { tool: "get_current_price", status: envelope.status });
       const options = envelope.status === "AMBIGUOUS" && envelope.data && Array.isArray((envelope.data as { options?: unknown }).options)
         ? (envelope.data as { options: Array<{ id: string; label: string }> }).options
         : undefined;
@@ -212,7 +235,22 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           bag.limitations.push(budgetLimitation(language));
           break;
         }
-        const goal = toolGoal(call.name, call.args);
+        const goal = toolGoal(call.name, call.args, language);
+        const args = bindPriceArgs(call.name, { ...call.args }, bag.focus);
+        if (SUBJECT_TOOLS.has(call.name) && !bag.focus.commodity) {
+          bag.terminal = AnswerResponseSchema.parse({
+            type: "answer",
+            language,
+            content: clarifySubject(language),
+            limitations: [],
+            usedTools: [],
+            evidence: [],
+            sources: [],
+            actions: [],
+          });
+          bag.route = "compose";
+          break;
+        }
         bag.tasks = emitProgress(input.runId, [...bag.tasks, { id: call.id, type: call.name, goal, status: "running" }], "tool.started", { tool: call.name });
         const spec = toolByName(call.name);
         const visible = new Set(toolsFor(bag.capabilities).map((tool) => tool.name));
@@ -224,7 +262,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         } else if ((call.name === "inspect_source" || call.name === "inspect_document") && bag.fetches >= budgets.maxFetchedSources) {
           envelope = { status: "ERROR" as const, warnings: ["Source reading budget is used up."], meta: { tool: call.name, latencyMs: 0 } };
         } else {
-          const parsed = spec.schema.safeParse(call.args);
+          const parsed = spec.schema.safeParse(args);
           if (!parsed.success) {
             envelope = { status: "ERROR" as const, warnings: parsed.error.issues.map((issue) => issue.message).slice(0, 4), nextActions: ["call the tool again with valid arguments"], meta: { tool: call.name, latencyMs: 0 } };
           } else {
@@ -237,7 +275,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         }
         if (call.name === "discover_sources" || call.name === "discover_images") bag.webSearches += 1;
         if (call.name === "inspect_source" || call.name === "inspect_document") bag.fetches += 1;
-        const record: ToolExecutionRecord = { id: call.id, name: call.name, args: call.args, envelope };
+        const record: ToolExecutionRecord = { id: call.id, name: call.name, args, envelope };
         bag.executed = [...bag.executed, record];
         bag.toolTrace = [...bag.toolTrace, call.name];
         bag.tasks = emitProgress(input.runId, bag.tasks.map((task) => task.id === call.id ? { ...task, status: envelope.status === "ERROR" ? "failed" as const : "complete" as const } : task), "tool.completed", { tool: call.name, status: envelope.status });
@@ -262,6 +300,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         }
       }
       bag.messages = [...bag.messages, ...toolMessagesOut];
+      if (bag.terminal) return { bag };
       bag.route = "agent";
       return { bag };
     })
@@ -269,7 +308,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       const bag = state.bag;
       if (bag.terminal) return { bag: { ...bag, route: "compose" as const } };
       const relational = /up[- ]country|wet zone|caused|because of|diagnosed|leaf curl virus|\b(use|spray|apply)\b/i.test(bag.text);
-      const goal = relational ? "Check whether each relationship is stated by one record" : "Check the answer against the records";
+      const goal = toolGoal(relational ? "verify_relation" : "verify_claims", {}, language);
       const running = [...bag.tasks, { id: "verify", type: "verify_claims", goal, status: "running" as const }];
       emitProgress(input.runId, running, "verification.started", {});
       const grounded = await groundAnswer(bag.text, bag.executed, language);
@@ -286,17 +325,24 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       const bag = state.bag;
       if (!bag.terminal) {
         const used = [...new Set(bag.toolTrace)];
+        const asksForDocuments = /document|source|support|bulletin|ලේඛන|ஆவண/i.test(input.message);
+        const spoken = !asksForDocuments && (bag.focus.analysis !== "none" || bag.focus.explicitMarket || bag.focus.cardApplies)
+          ? spokenPriceAnalysis(bag.executed, language)
+          : undefined;
+        const limitations = spoken
+          ? bag.limitations.filter((item) => !/single record|එක් වාර්තාවක|ஒரு பதிவில்/.test(item))
+          : bag.limitations;
         bag.terminal = AnswerResponseSchema.parse({
           type: "answer",
           language,
-          content: bag.text,
+          content: spoken || bag.text,
           verifiedClaims: bag.claims,
-          limitations: [...new Set(bag.limitations)],
+          limitations: [...new Set(limitations)],
           usedTools: used,
           evidence: bag.evidence,
           sources: [],
           actions: [],
-          report: reportFromRecords(bag.executed, [...new Set(bag.limitations)]),
+          report: reportFromRecords(bag.executed, [...new Set(limitations)]),
         });
       }
       emitProgress(input.runId, bag.tasks.map((task) => task.status === "running" ? { ...task, status: "complete" as const } : task), "answer.completed", { tools: bag.toolTrace });
@@ -317,6 +363,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
   const compiled = graph.compile();
   const result = await compiled.invoke({ bag: initial });
   const bag = result.bag;
+  rememberFocus(input.sessionId, { commodity: bag.focus.commodity, market: bag.focus.market });
   const response = bag.terminal ?? AnswerResponseSchema.parse({
     type: "answer",
     language,

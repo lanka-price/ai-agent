@@ -8,10 +8,37 @@ export function emitProgress(runId: string | undefined, tasks: PublicTask[], eve
   return tasks;
 }
 
-export function toolGoal(name: string, args: Record<string, unknown>): string {
+const GOAL: Record<string, { en: string; si: string; ta: string }> = {
+  verify_claims: {
+    en: "Checking the answer against the records",
+    si: "ලැබුණු තොරතුරු මූලාශ්‍ර සමඟ පරීක්ෂා කරමින් පවතී",
+    ta: "கிடைத்த தகவல்கள் ஆதாரங்களுடன் சரிபார்க்கப்படுகின்றன",
+  },
+  verify_relation: {
+    en: "Checking that each relationship comes from one record",
+    si: "සෑම සම්බන්ධයක්ම එක් වාර්තාවකින් එනවාද කියා පරීක්ෂා කරමින් පවතී",
+    ta: "ஒவ்வொரு தொடர்பும் ஒரே பதிவிலிருந்து வருகிறதா என்று சரிபார்க்கப்படுகிறது",
+  },
+};
+
+export function toolGoal(name: string, args: Record<string, unknown>, language: "en" | "si" | "ta" = "en"): string {
+  const fixed = GOAL[name];
+  if (fixed) return fixed[language];
   const commodity = typeof args.commodity === "string" ? args.commodity : "";
   const market = typeof args.market === "string" ? args.market : "";
   const where = [commodity, market].filter(Boolean).join(" at ");
+  if (language === "si") {
+    if (name === "get_current_price") return where ? `${where} සඳහා නිල මිල බලමින් පවතී` : "නිල මිල බලමින් පවතී";
+    if (name === "get_price_history") return where ? `${where} සඳහා පැරණි මිල බලමින් පවතී` : "පැරණි මිල බලමින් පවතී";
+    if (name === "compare_periods") return where ? `${where} කාල සංසන්දනය කරමින් පවතී` : "කාල සංසන්දනය කරමින් පවතී";
+    if (name === "get_market_statistics") return where ? `${where} මිල අසාමාන්‍යද කියා බලමින් පවතී` : "මිල අසාමාන්‍යද කියා බලමින් පවතී";
+  }
+  if (language === "ta") {
+    if (name === "get_current_price") return where ? `${where} அதிகாரப்பூர்வ விலையைப் பார்க்கிறோம்` : "அதிகாரப்பூர்வ விலையைப் பார்க்கிறோம்";
+    if (name === "get_price_history") return where ? `${where} பழைய விலைகளைப் பார்க்கிறோம்` : "பழைய விலைகளைப் பார்க்கிறோம்";
+    if (name === "compare_periods") return where ? `${where} கால ஒப்பீடு செய்யப்படுகிறது` : "கால ஒப்பீடு செய்யப்படுகிறது";
+    if (name === "get_market_statistics") return where ? `${where} விலை அசாதாரணமா என்று பார்க்கிறோம்` : "விலை அசாதாரணமா என்று பார்க்கிறோம்";
+  }
   switch (name) {
     case "get_current_price":
       return where ? `Check the official price for ${where}` : "Check the official price";

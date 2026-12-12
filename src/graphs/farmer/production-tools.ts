@@ -5,7 +5,9 @@ import { WeatherTool } from "../../tools/weather/index.js";
 import { RAGService } from "../../tools/rag/index.js";
 import { DuckDuckGoWebSearchProvider } from "../../search/discovery/web-search-provider.js";
 import { FetchEngine } from "../../search/fetch/engine.js";
+import { isFixtureReference } from "../../ingestion/fixture-guard.js";
 import { classifySourceUrl } from "../../ingestion/source-policy.js";
+import { classificationFromPercentile } from "./price-position.js";
 import { LankaPriceStateSchema } from "../../schemas/state.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
@@ -71,6 +73,56 @@ function facts(data: {
   };
 }
 
+type ObservedSeries = {
+  sourceOrganization: string;
+  priceType: string;
+  unit: string;
+  observedDate: string;
+  modalPrice: number;
+  productName: string;
+  marketName: string;
+};
+
+async function observedSeries(commodity: string, market: string): Promise<ObservedSeries | undefined> {
+  const found = await agricultureDataService.getCurrentPrice({ productId: commodity, marketId: market });
+  const options = found.data ? [found.data] : found.observations ?? [];
+  if (!options.length) return undefined;
+  let chosen = options[0];
+  if (options.length > 1) {
+    let bestCount = -1;
+    for (const option of options.slice(0, 4)) {
+      const history = await agricultureDataService.getHistoricalPrices({
+        productId: commodity,
+        marketId: market,
+        sourceOrganization: option.sourceOrganization,
+        priceType: option.priceType,
+        unit: option.unit,
+        startDate: new Date("2018-01-01"),
+        endDate: new Date(),
+        limit: 1,
+      });
+      const count = history.coverage.recordCount;
+      if (count > bestCount) {
+        chosen = option;
+        bestCount = count;
+      }
+    }
+  }
+  return {
+    sourceOrganization: chosen.sourceOrganization,
+    priceType: chosen.priceType,
+    unit: chosen.unit,
+    observedDate: chosen.observedDate,
+    modalPrice: chosen.modalPrice,
+    productName: chosen.productName,
+    marketName: chosen.marketName,
+  };
+}
+
+function keepOfficial<T extends { url?: string; title?: string; text?: string }>(rows: T[]): T[] {
+  return rows.filter((row) => !isFixtureReference(row));
+}
+
 const rag = new RAGService();
 const search = new DuckDuckGoWebSearchProvider();
 const fetcher = new FetchEngine();
@@ -80,12 +132,14 @@ export const productionTools: FarmerTools = {
     try {
       switch (name) {
         case "get_current_price": {
+          const marketName = typeof args.market === "string" ? args.market : "Dambulla";
+          const series = await observedSeries(String(args.commodity), marketName);
           const result = await agricultureDataService.getCurrentPrice({
             productId: String(args.commodity),
-            marketId: typeof args.market === "string" ? args.market : "Dambulla",
-            sourceOrganization: "HARTI",
-            priceType: "wholesale",
-            unit: "Rs/kg",
+            marketId: marketName,
+            sourceOrganization: series?.sourceOrganization,
+            priceType: series?.priceType,
+            unit: series?.unit,
           });
           if (!result.found || !result.data) return { status: "NO_DATA", warnings: [result.message || "No verified price data available."], meta: { tool: name, latencyMs: 0 } };
           const row = facts(result.data);
@@ -93,13 +147,16 @@ export const productionTools: FarmerTools = {
         }
         case "get_price_history": {
           const days = typeof args.days === "number" ? args.days : 30;
+          const marketName = typeof args.market === "string" ? args.market : "Dambulla";
+          const series = await observedSeries(String(args.commodity), marketName);
+          if (!series) return { status: "NO_DATA", warnings: ["No verified price data available."], nextActions: ["get_data_coverage"], meta: { tool: name, latencyMs: 0 } };
           const result = await PriceTools.getPriceHistory({
             productId: String(args.commodity),
-            marketId: typeof args.market === "string" ? args.market : "Dambulla",
+            marketId: marketName,
             days,
-            sourceOrganization: "HARTI",
-            priceType: "wholesale",
-            unit: "Rs/kg",
+            sourceOrganization: series.sourceOrganization,
+            priceType: series.priceType as "wholesale" | "retail",
+            unit: series.unit,
           });
           if (!result.found || result.history.length < 2) return { status: "NO_DATA", warnings: ["Not enough observed prices for that window."], nextActions: ["get_data_coverage"], meta: { tool: name, latencyMs: 0 } };
           const latest = result.history[0];
@@ -133,6 +190,90 @@ export const productionTools: FarmerTools = {
           };
         }
         case "compare_periods": {
+          const marketName = String(args.market);
+          const series = await observedSeries(String(args.commodity), marketName);
+          if (!series) return { status: "NO_DATA", warnings: ["No verified price data available."], meta: { tool: name, latencyMs: 0 } };
+          if (args.span === "year" || args.span === "month") {
+            const analytics = await agricultureDataService.getMarketAnalytics(
+              String(args.commodity), marketName, series.sourceOrganization, series.priceType, series.unit,
+            );
+            if (args.span === "month") {
+              const previous = analytics.windows.previousMonth;
+              const currentWindow = analytics.windows.monthToDate;
+              if (!previous.observedDays) {
+                return {
+                  status: "NO_DATA",
+                  warnings: [`No ${series.priceType} ${series.unit} observations from ${series.sourceOrganization} for the previous month.`],
+                  data: { commodity: analytics.dimensions.commodity, market: analytics.dimensions.market, modalPrice: analytics.current.value, observedDate: analytics.current.observedDate },
+                  meta: { tool: name, latencyMs: 0 },
+                };
+              }
+              const change = analytics.monthOverMonthPercent;
+              return {
+                status: "OK",
+                data: {
+                  commodity: analytics.dimensions.commodity,
+                  market: analytics.dimensions.market,
+                  source: series.sourceOrganization,
+                  priceType: series.priceType,
+                  unit: series.unit,
+                  observedDate: analytics.current.observedDate,
+                  modalPrice: analytics.current.value,
+                  recentMean: currentWindow.mean,
+                  earlierMean: previous.mean,
+                  recentCount: currentWindow.observedDays,
+                  earlierCount: previous.observedDays,
+                  changePercent: change,
+                  direction: change > 2 ? "up" : change < -2 ? "down" : "flat",
+                  comparison: "month",
+                },
+                evidenceRefs: [`price:${analytics.current.rowId}`],
+                meta: { tool: name, latencyMs: 0 },
+              };
+            }
+            const prior = analytics.windows.sameMonthPreviousYear;
+            const currentWindow = analytics.windows.monthToDate;
+            if (!prior.observedDays) {
+              return {
+                status: "NO_DATA",
+                warnings: [`No ${series.priceType} ${series.unit} observations from ${series.sourceOrganization} for the same month last year.`],
+                data: {
+                  commodity: analytics.dimensions.commodity,
+                  market: analytics.dimensions.market,
+                  source: series.sourceOrganization,
+                  priceType: series.priceType,
+                  unit: series.unit,
+                  observedDate: analytics.current.observedDate,
+                  modalPrice: analytics.current.value,
+                  priorCount: 0,
+                },
+                meta: { tool: name, latencyMs: 0 },
+              };
+            }
+            const change = analytics.yearOverYearPercent;
+            return {
+              status: "OK",
+              data: {
+                commodity: analytics.dimensions.commodity,
+                market: analytics.dimensions.market,
+                source: series.sourceOrganization,
+                priceType: series.priceType,
+                unit: series.unit,
+                observedDate: analytics.current.observedDate,
+                modalPrice: analytics.current.value,
+                recentMean: currentWindow.mean,
+                earlierMean: prior.mean,
+                recentCount: currentWindow.observedDays,
+                earlierCount: prior.observedDays,
+                changePercent: change,
+                direction: change > 2 ? "up" : change < -2 ? "down" : "flat",
+                comparison: "year",
+                statement: `${analytics.dimensions.commodity} at ${analytics.dimensions.market} averaged ${currentWindow.mean} ${series.unit} this month across ${currentWindow.observedDays} ${series.sourceOrganization} ${series.priceType} observations, against ${prior.mean} ${series.unit} in the same month last year across ${prior.observedDays} observations (${change > 0 ? "+" : ""}${change}%).`,
+              },
+              evidenceRefs: [`price:${analytics.current.rowId}`],
+              meta: { tool: name, latencyMs: 0 },
+            };
+          }
           const recent = typeof args.recentDays === "number" ? args.recentDays : 30;
           const earlier = typeof args.earlierDays === "number" ? args.earlierDays : 30;
           const end = new Date();
@@ -141,37 +282,62 @@ export const productionTools: FarmerTools = {
           const earlierStart = new Date(earlierEnd.getTime() - earlier * 86_400_000);
           const result = await agricultureDataService.comparePeriods({
             productId: String(args.commodity),
-            marketId: String(args.market),
+            marketId: marketName,
+            sourceOrganization: series.sourceOrganization,
+            priceType: series.priceType,
+            unit: series.unit,
             basePeriod: { start: recentStart, end, label: `last ${recent} days` },
             comparisonPeriod: { start: earlierStart, end: earlierEnd, label: `previous ${earlier} days` },
           });
           return {
             status: "OK",
             data: {
+              commodity: series.productName,
+              market: series.marketName,
+              source: series.sourceOrganization,
+              priceType: series.priceType,
+              unit: series.unit,
               direction: result.direction,
               changePercent: result.percentageChangeMean,
               recentMean: result.basePeriod.statistics.mean,
               earlierMean: result.comparisonPeriod.statistics.mean,
               recentCount: result.basePeriod.recordCount,
               earlierCount: result.comparisonPeriod.recordCount,
+              statement: result.summary,
             },
             meta: { tool: name, latencyMs: 0 },
           };
         }
         case "get_market_statistics": {
-          const result = await agricultureDataService.getMarketAnalytics(String(args.commodity), typeof args.market === "string" ? args.market : "Dambulla");
+          const marketName = typeof args.market === "string" ? args.market : "Dambulla";
+          const series = await observedSeries(String(args.commodity), marketName);
+          if (!series) return { status: "NO_DATA", warnings: ["No verified price data available."], meta: { tool: name, latencyMs: 0 } };
+          const result = await agricultureDataService.getMarketAnalytics(
+            String(args.commodity), marketName, series.sourceOrganization, series.priceType, series.unit,
+          );
+          const baseline = result.windows.fiveYearSameMonthBaseline;
+          const month = result.current.observedDate.slice(5, 7);
+          const position = classificationFromPercentile(baseline.observedDays, result.historicalPercentile, baseline.median);
+          const statement = position.classification === "insufficient_history"
+            ? `${result.dimensions.commodity} at ${result.dimensions.market} was ${result.current.value} ${series.unit} on ${result.current.observedDate} from ${series.sourceOrganization}. Only ${position.count} earlier ${month} observations exist for this ${series.priceType} series, so unusualness is not classified.`
+            : `${result.dimensions.commodity} at ${result.dimensions.market} was ${result.current.value} ${series.unit} on ${result.current.observedDate} from ${series.sourceOrganization} ${series.priceType}. Across ${position.count} earlier ${month} observations the median is ${position.median} and this price is at percentile ${position.percentile}, classified as ${position.classification}.`;
           return {
             status: "OK",
             data: {
               commodity: result.dimensions.commodity,
               market: result.dimensions.market,
+              source: series.sourceOrganization,
+              priceType: series.priceType,
+              unit: series.unit,
               observedDate: result.current.observedDate,
               modalPrice: result.current.value,
-              monthOverMonthPercent: result.monthOverMonthPercent,
-              yearOverYearPercent: result.yearOverYearPercent,
-              historicalPercentile: result.historicalPercentile,
-              sameMonthMedian: result.windows.fiveYearSameMonthBaseline.median,
-              unusual: result.historicalPercentile >= 85 || result.historicalPercentile <= 15,
+              ...(result.windows.previousMonth.observedDays ? { monthOverMonthPercent: result.monthOverMonthPercent } : {}),
+              ...(result.windows.sameMonthPreviousYear.observedDays ? { yearOverYearPercent: result.yearOverYearPercent } : {}),
+              historicalPercentile: position.percentile,
+              sameMonthMedian: position.median,
+              sameMonthCount: position.count,
+              classification: position.classification,
+              statement,
             },
             evidenceRefs: [`price:${result.current.rowId}`],
             meta: { tool: name, latencyMs: 0 },
@@ -235,7 +401,7 @@ export const productionTools: FarmerTools = {
           const cacheKey = `${name}:${query}`;
           const cached = readArchiveCache(cacheKey);
           if (cached) return cached;
-          const hits = await rag.search({ query, topK: 4 });
+          const hits = keepOfficial(await rag.search({ query, topK: 6 })).slice(0, 4);
           if (!hits.length) return { status: "NO_DATA", warnings: ["Nothing in the ingested bulletins matched."], nextActions: ["discover_sources"], meta: { tool: name, latencyMs: 0 } };
           const envelope: ToolEnvelope = {
             status: "OK",
@@ -271,7 +437,7 @@ export const productionTools: FarmerTools = {
               snippet: hit.snippet?.slice(0, 180),
               rank: relevanceScore * 2 + hit.authorityScore + ageBoost,
             };
-          }).sort((a, b) => b.rank - a.rank).slice(0, 5).map(({ rank: _rank, ...candidate }) => candidate);
+          }).filter((candidate) => !isFixtureReference(candidate)).sort((a, b) => b.rank - a.rank).slice(0, 5).map(({ rank: _rank, ...candidate }) => candidate);
           if (!candidates.length) return { status: "NO_DATA", warnings: ["No source candidates."], nextActions: ["answer with the limitation that no source was found"], meta: { tool: name, latencyMs: 0 } };
           return { status: "OK", data: { candidates }, meta: { tool: name, latencyMs: 0 } };
         }

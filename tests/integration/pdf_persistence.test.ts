@@ -23,33 +23,10 @@ function fetched(body: Uint8Array): FetchResult {
 }
 
 describe.runIf(enabled)("real private PDF persistence", () => {
-  it("keeps same binary idempotent and changed binary as a new immutable revision", async () => {
+  it("refuses to store a fixture host in the production corpus", async () => {
     const service = new PersistentIngestionService();
     const request = { runId: randomUUID(), eventId: randomUUID(), url: fetched(new Uint8Array()).url };
-    await service.begin(request);
     const bytesA = await pdf("235");
-    const storedA = await service.storeRaw(request, fetched(bytesA));
-    const parsedA = await service.parse(request, fetched(bytesA), storedA);
-    const source = service.sourceIdentity(parsedA);
-    await service.repo.upsertSource(source);
-    const inputA = service.documentInput(parsedA, source);
-    const first = await service.repo.prepareDocument(inputA);
-    const second = await service.repo.prepareDocument(inputA);
-    expect(second).toMatchObject({ unchanged: false, revisionId: first.revisionId });
-    const chunks = service.chunks(parsedA);
-    const embeddings = await service.embed(request, chunks);
-    await service.vectorStore.upsertChunks(service.embeddedChunks(inputA, first.revisionId, source, chunks, embeddings, request));
-    await service.repo.activateRevision(inputA.documentId, first.revisionId);
-    const indexed = await service.repo.prepareDocument(inputA);
-    expect(indexed).toMatchObject({ unchanged: true, revisionId: first.revisionId });
-    expect(storedA?.path).toContain(first.revisionId);
-    expect(parsedA.pdf?.tables.some((table) => table.pageNumber === 1 && Object.values(table.row).includes("Tomato"))).toBe(true);
-
-    const bytesB = await pdf("245");
-    const storedB = await service.storeRaw(request, fetched(bytesB));
-    const parsedB = await service.parse(request, fetched(bytesB), storedB);
-    const changed = await service.repo.prepareDocument(service.documentInput(parsedB, source));
-    expect(changed.revisionId).not.toBe(first.revisionId);
-    expect(storedB?.path).not.toBe(storedA?.path);
-  }, 30_000);
+    await expect(service.storeRaw(request, fetched(bytesA))).rejects.toThrow(/SOURCE_NOT_TRUSTED|FIXTURE_NOT_ALLOWED/);
+  });
 });

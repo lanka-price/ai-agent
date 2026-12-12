@@ -26,10 +26,11 @@ export const toolCatalog: FarmerToolSpec[] = [
   {
     name: "compare_periods",
     group: "MARKET",
-    description: "Compare two observed windows for one crop at one market. The percentage is calculated by the server.",
+    description: "Compare two observed windows for one crop at one market. Use span year for last year and span month for last month. The percentage is calculated by the server.",
     schema: z.object({
       commodity,
       market,
+      span: z.enum(["window", "year", "month"]).optional(),
       recentDays: z.number().int().min(7).max(180).default(30),
       earlierDays: z.number().int().min(7).max(180).default(30),
     }),
@@ -37,7 +38,7 @@ export const toolCatalog: FarmerToolSpec[] = [
   {
     name: "get_market_statistics",
     group: "MARKET",
-    description: "Where today's observed price sits against earlier same-month records. Use after a history result shows a move, when the farmer asks if a price is high or unusual.",
+    description: "Where the latest observed price sits against earlier same-month records for the same crop, market, source, and unit. Use when the farmer asks if a price is high or unusual.",
     schema: z.object({ commodity, market: market.optional() }),
   },
   {
@@ -142,7 +143,7 @@ export function toolByName(name: string): FarmerToolSpec | undefined {
 export function groupsForQuestion(message: string): CapabilityGroup[] {
   const q = message.toLowerCase();
   const groups = new Set<CapabilityGroup>(["RESEARCH"]);
-  if (/price|cost|\brs\b|rupee|expensive|cheap|\bhigh\b|rise|rose|fell|මිල|விலை|කීයද/.test(q)) groups.add("MARKET");
+  if (/price|cost|\brs\b|rupee|expensive|cheap|\bhigh\b|rise|rose|fell|unusual|compare|last year|last month|what about|මිල|වසර|සාපේක්ෂ|අසාමාන්‍ය|விலை|ஆண்டு|அசாதாரண|කීයද/.test(q)) groups.add("MARKET");
   if (/rain|weather|වැස්|කාලගුණ|மழை|வானிலை|grow|plant|harvest|cultiv|vegetable|වව|වගා/.test(q)) groups.add("WEATHER");
   if (/leaf|curl|pest|disease|insect|spray|symptom|whitefly|රෝග|කොළ|நோய்|பூச்சி/.test(q)) groups.add("CROP");
   if (/pdf|bulletin|document|table|පත්‍රිකා|ஆவண/.test(q)) groups.add("DOCUMENT");

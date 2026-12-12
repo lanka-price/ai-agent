@@ -1,5 +1,5 @@
+import { resolveFocus } from "./conversation.js";
 import type { FarmerInput } from "./types.js";
-import { screenContextApplies } from "./references.js";
 
 export const FARMER_SYSTEM_PROMPT = `You are the Lanka Price farmer assistant. You choose the next tool. You do not invent prices, dates, weather, sources, or chemical doses.
 
@@ -15,16 +15,35 @@ When the farmer names a place, call resolve_location. That result only locates t
 
 State a relationship only when one tool fact states both sides. A place record plus a separate crop-zone sentence does not put that place in the zone. If suitability depends on a zone and no record maps the place to the zone, say that mapping is missing, or say "if the field is in that zone". Do not tell the farmer to spray or apply a chemical unless the same sentence keeps the crop and the disease the source named. Do not turn two separate events into a cause.
 
-When you have enough evidence, answer in the farmer's language in a few sentences and do not call a tool. If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. For a symptom picture, call discover_images. An image is not a diagnosis. Say what is verified and what is missing.`;
+When you have enough evidence, answer in the language named in the user message and do not call a tool. If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. For a symptom picture, call discover_images. An image is not a diagnosis. Say what is verified and what is missing. A price comparison uses price tools, not a document search.`;
+
+const LANGUAGE_NAME = { en: "English", si: "Sinhala", ta: "Tamil" } as const;
 
 export function farmerUserMessage(input: FarmerInput): string {
   const language = input.language ?? "en";
-  const applies = screenContextApplies(input.message);
+  const focus = resolveFocus(input.message, input.screen, input.sessionId);
   const card = input.screen?.commodityName
-    ? `Open card: ${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}.`
+    ? `Open card: ${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}. The card names the record. Read the price from a tool.`
     : "Open card: none.";
-  const rule = applies
-    ? "screenContextApplies: true. The words point at the open card."
+  const rule = focus.cardApplies
+    ? "screenContextApplies: true. The words point at the open card. Do not ask the farmer to repeat that crop or market."
     : "screenContextApplies: false. Do not answer about the open card unless the question names it.";
-  return [`Language: ${language}`, card, rule, `Question: ${input.message}`].join("\n");
+  const subject = focus.commodity
+    ? `Resolved subject: ${focus.commodity}${focus.market ? ` at ${focus.market}` : ""}.`
+    : "Resolved subject: none.";
+  const task = focus.analysis === "unusual"
+    ? "Task: decide whether the resolved price is historically high, low, or within normal variation. Call get_market_statistics."
+    : focus.analysis === "year"
+      ? "Task: compare the resolved price with the same month last year. Call compare_periods with span year."
+      : focus.analysis === "recent"
+        ? "Task: compare the resolved price with the previous period. Call compare_periods."
+        : "";
+  return [
+    `Language: ${language}. Write the final answer in ${LANGUAGE_NAME[language]}.`,
+    card,
+    rule,
+    subject,
+    task,
+    `Question: ${input.message}`,
+  ].filter(Boolean).join("\n");
 }

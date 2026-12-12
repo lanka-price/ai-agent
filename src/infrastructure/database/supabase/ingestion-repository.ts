@@ -1,4 +1,5 @@
 import { IngestionRepository, PersistentDocumentInput, PreparedDocument, RunUpdate, SourceIdentity } from "../../../application/ports/ingestion-repository.js";
+import { isFixtureReference } from "../../../ingestion/fixture-guard.js";
 import { getSupabaseServerClient } from "./client.js";
 
 function fail(operation: string, error: { code?: string; message: string } | null): never {
@@ -34,6 +35,7 @@ export class SupabaseIngestionRepository implements IngestionRepository {
   }
 
   public async upsertSource(source: SourceIdentity): Promise<void> {
+    if (isFixtureReference({ url: source.baseUrl, title: source.sourceName })) throw new Error("FIXTURE_NOT_ALLOWED");
     const { error } = await getSupabaseServerClient().from("source_registry").upsert({
       source_id: source.sourceId, source_name: source.sourceName, organization: source.organization,
       base_url: source.baseUrl, canonical_base_url: source.baseUrl, source_type: source.sourceType,
@@ -43,6 +45,7 @@ export class SupabaseIngestionRepository implements IngestionRepository {
   }
 
   public async prepareDocument(input: PersistentDocumentInput): Promise<PreparedDocument> {
+    if (isFixtureReference({ url: input.sourceUrl, title: input.title })) throw new Error("FIXTURE_NOT_ALLOWED");
     const client = getSupabaseServerClient();
     const { data: existingRevision, error: lookupError } = await client.from("source_document_revisions")
       .select("revision_id,revision_number").eq("document_id", input.documentId)

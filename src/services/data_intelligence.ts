@@ -263,7 +263,7 @@ export class AgricultureDataService {
       market = params.marketId ? await this.markets.resolve(params.marketId) : undefined;
     } catch (error) {
       if (error instanceof ApplicationError && error.code === "NO_DATA") {
-        return { found: false, status: "NO_DATA", message: NO_VERIFIED_PRICE_MESSAGE, observations: [] };
+        return { found: false, status: "NO_DATA", message: error.message, observations: [] };
       }
       throw error;
     }

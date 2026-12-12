@@ -1,3 +1,4 @@
+import { isFixtureReference } from "../../ingestion/fixture-guard.js";
 import type { ToolExecutionRecord } from "./types.js";
 
 export type ReportBlock =
@@ -23,7 +24,8 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
       blocks.push({ type: "text", text: `${data.name} is in ${String(data.district ?? "")} District, ${data.province} Province.` });
     }
     if (typeof data.modalPrice === "number") {
-      blocks.push({ type: "metric", label: String(data.commodity ?? data.market ?? "Observed price"), value: `Rs ${data.modalPrice}` });
+      const unit = typeof data.unit === "string" ? data.unit.replace(/^rs\.?\s*\/?/i, "") || "kg" : "kg";
+      blocks.push({ type: "metric", label: String(data.commodity ?? data.market ?? "Observed price"), value: `Rs. ${data.modalPrice}/${unit}` });
     }
     const evidenceBlocks = Array.isArray(data.blocks) ? data.blocks : [];
     for (const item of evidenceBlocks.slice(0, 3)) {
@@ -36,7 +38,7 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
           headers: table.headers.map(String),
           rows: (table.rows as unknown[]).slice(0, 6).map((row) => Array.isArray(row) ? row.map(String) : []),
         });
-      } else if (typeof block.text === "string" && block.text.trim()) {
+      } else if (typeof block.text === "string" && block.text.trim() && !isFixtureReference({ url: typeof block.url === "string" ? block.url : undefined, title: typeof block.title === "string" ? block.title : undefined, text: block.text }) && !/^Column \d+\b/.test(block.text)) {
         blocks.push({ type: "evidence", id: String(block.id ?? record.id), summary: block.text.slice(0, 240), source: typeof block.source === "string" ? block.source : record.name });
       }
     }
@@ -44,6 +46,7 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
     for (const item of pages.slice(0, 2)) {
       const page = asRecord(item);
       if (!page || typeof page.text !== "string") continue;
+      if (isFixtureReference({ title: typeof data.title === "string" ? data.title : undefined, text: page.text })) continue;
       blocks.push({ type: "evidence", id: `p${String(page.pageNumber ?? "")}`, summary: page.text.slice(0, 240), source: typeof data.title === "string" ? data.title : record.name });
     }
     const images = Array.isArray(data.images) ? data.images : [];

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isFixtureReference } from "../../ingestion/fixture-guard.js";
 import { getEmbeddingProvider } from "../../infrastructure/embeddings/provider.js";
 import { commodityRepository, marketRepository } from "../../infrastructure/database/repositories.js";
 import { getSupabaseServerClient } from "../../infrastructure/database/supabase/client.js";
@@ -59,7 +60,7 @@ export class RAGService {
         publishedFrom: input.dateRange?.from, publishedTo: input.dateRange?.to,
       },
     });
-    return results.map((result) => ({
+    return results.filter((result) => !isFixtureReference({ url: result.url, title: result.title, text: result.text })).map((result) => ({
       evidenceId: `rag_${result.chunkId}`, documentId: result.documentId, chunkId: result.chunkId,
       text: result.text, sourceOrganization: result.sourceOrganization, sourceType: result.sourceType,
       title: result.title, url: result.url, publishedAt: result.publishedAt,

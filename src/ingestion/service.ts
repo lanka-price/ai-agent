@@ -95,6 +95,8 @@ export class PersistentIngestionService {
 
   /** Stores immutable source bytes before parsing so failed extraction remains auditable. */
   public async storeRaw(request: IngestionRequest, fetched: FetchResult): Promise<StoredSourceObject | undefined> {
+    const policy = classifySourceUrl(request.url);
+    if (policy.decision === "REJECTED") throw new Error(`SOURCE_NOT_TRUSTED: ${policy.host || request.url} (${policy.reason})`);
     if (!fetched.contentType.includes("application/pdf")) return undefined;
     const authoritativeFetch = fetched.body ? fetched : await this.fetcher.fetch(request.url, {
       timeoutMs: 6 * 60_000, maxRetries: 2, maxSizeInBytes: config.maxSourceBytes, bypassCache: true,

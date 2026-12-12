@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { PriceRepository } from "../../../application/ports/price-repository.js";
 import { databaseUnavailable } from "../../../domain/errors.js";
 import { HistoryPage, HistoryQuery, PriceCoverage, PriceDimensions, PriceObservation } from "../../../domain/price.js";
+import { equivalentUnits } from "../../../domain/price-unit.js";
 import { prisma } from "../../../db/client.js";
 
 interface RawPriceRow {
@@ -29,7 +30,7 @@ function where(query: PriceDimensions & Partial<HistoryQuery>): Prisma.Sql {
   if (query.marketId !== undefined) conditions.push(Prisma.sql`p.market_id = ${query.marketId}`);
   if (query.sourceId) conditions.push(Prisma.sql`p.source_id = ${query.sourceId}`);
   if (query.priceType) conditions.push(Prisma.sql`p.price_type = ${query.priceType}`);
-  if (query.unit) conditions.push(Prisma.sql`p.unit = ${query.unit}`);
+  if (query.unit) conditions.push(Prisma.sql`p.unit IN (${Prisma.join(equivalentUnits(query.unit))})`);
   if (query.date) conditions.push(Prisma.sql`p.date <= ${query.date}::date`);
   if (query.startDate) conditions.push(Prisma.sql`p.date >= ${query.startDate}::date`);
   if (query.endDate) conditions.push(Prisma.sql`p.date <= ${query.endDate}::date`);

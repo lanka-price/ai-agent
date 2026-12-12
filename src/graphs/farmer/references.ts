@@ -23,13 +23,16 @@ export function spotMarket(message: string): string | undefined {
   return undefined;
 }
 
-/** The open card is used when the farmer's words point at it. */
+/**
+ * The open card is used when the farmer's words point at it.
+ * Sinhala මෙය/මේක are the pronouns. Bare මේ also means "this week", so it is not a pointer.
+ */
 export function screenContextApplies(message: string): boolean {
-  return /\b(this|that|it)\b|මේ|ඒක|இது|அது|இந்த/i.test(message);
+  return /\b(this|that|it|these|those)\b|මෙය|මේක|ඒක|එය|එක|இது|அது|இந்த|அந்த/iu.test(message);
 }
 
 const PRICE_ASK = /price|how much|මිල|කීය|விலை|எவ்வளவு/i;
-const NOT_A_PLAIN_LOOKUP = /why|because|reason|grow|plant|harvest|cultivat|disease|pest|curl|insect|teach|lesson|weather|rain|season|expensive|unusual|\bhigh\b|\blow\b|compare|versus|\bvs\b|ඇයි|වවන්න|අස්වැන්න|ஏன்|அறுவடை|பயிரிட/i;
+const NOT_A_PLAIN_LOOKUP = /why|because|reason|grow|plant|harvest|cultivat|disease|pest|curl|insect|teach|lesson|weather|rain|season|expensive|unusual|\bhigh\b|\blow\b|compare|versus|\bvs\b|document|source|support|bulletin|ලේඛන|ඇයි|වවන්න|අස්වැන්න|ஆவண|ஏன்|அறுவடை|பயிரிட/i;
 
 /**
  * Only a direct "what is the price" question skips the model.
