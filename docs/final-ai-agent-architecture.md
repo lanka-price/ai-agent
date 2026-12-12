@@ -83,9 +83,10 @@ Measured on DeepSeek `deepseek-flash`. Character splits are estimates. Provider 
 |---|---:|---:|---:|
 | Badulla before compaction | 18,730 | 441 | 4 |
 | Badulla after schema filter, live 2026-12-12 00:43 UTC | 11,358 | 458 | 4 |
+| Badulla after shorter blocks, live 2026-12-12 00:57 UTC | 10,741 | 452 | 4 |
 | Exact tomato price | 0 | 0 | 0 |
 
-The 11,358 figure is four calls. The first call is about 1,532 tokens of prompt plus the research and weather schemas. Later calls resend the conversation. Folding older results is what cut the earlier 18,730. A further cut of block text to about 240 characters is in this revision; the live number for that cut is recorded after deploy.
+The first model call is about 1,500 tokens of prompt plus the research and weather schemas. Later calls resend the conversation, so five tool calls still land near 10,700 input tokens. That is below 18,730. It is above the 8,000 target, because the model still chooses several archive and discovery calls and each call resends the thread. Cutting the thread further would hide the latest evidence from the model.
 
 Gemini free-tier quota stays exhausted. One failed probe is recorded and not retried. The process does not switch providers. `maxRetries` is 0.
 
