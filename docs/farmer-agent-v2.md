@@ -149,7 +149,13 @@ Statuses for this check:
 | Single-record relationship check | IMPLEMENTED |
 | Provenance regression tests | TESTED |
 | Real model trace | TESTED |
-| Live Badulla query after deploy | pending |
+| Live Badulla query after deploy of `acf1a5f` | LIVE_VERIFIED |
+
+Live `POST /api/ai/query` after the restart at 2026-12-12 00:17:10 UTC:
+
+- Health HTTP 200, weather `unavailable`, model `deepseek-flash`.
+- "What is today's tomato price in Dambulla?" returned type `price`, Rs 615/kg, date 2026-12-10, HARTI, `CURRENT_VERIFIED`. No model.
+- "I live in Badulla. What vegetables should I grow?" with commodity 21 and market 1. Tools: `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, `search_rag`, `discover_sources`. The answer states Badulla District, Uva Province, and says that record does not assign an agro-ecological zone or a crop. It does not classify Badulla as up-country wet zone and does not quote Rs 615. The response limitations include "A relationship was removed because no single record states it." The checker removed a fused sentence the model had drafted.
 
 DeepSeek `deepseek-flash` probe on 12 Dec 2026, same Badulla question with the Tomato / Dambulla card. Gemini quota is still exhausted.
 
