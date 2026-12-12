@@ -200,6 +200,19 @@ export const AnswerResponseSchema = z.object({
   })).optional(),
   limitations: z.array(z.string()).optional(),
   usedTools: z.array(z.string()).optional(),
+  report: z.array(z.object({
+    type: z.enum(["text", "metric", "table", "evidence", "image", "warning"]),
+    text: z.string().optional(),
+    label: z.string().optional(),
+    value: z.string().optional(),
+    headers: z.array(z.string()).optional(),
+    rows: z.array(z.array(z.string())).optional(),
+    id: z.string().optional(),
+    summary: z.string().optional(),
+    source: z.string().optional(),
+    url: z.string().optional(),
+    caption: z.string().optional(),
+  })).optional(),
   dataFreshness: z.string().optional(),
 });
 

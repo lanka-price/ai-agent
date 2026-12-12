@@ -160,6 +160,23 @@ export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
   }
 
   if (Array.isArray(data.blocks)) return blockUnits(record, data.blocks);
+  if (Array.isArray(data.pages)) {
+    return data.pages.slice(0, 4).map((item, index) => {
+      const page = asRecord(item);
+      const text = String(page?.text ?? "");
+      const pageNumber = Number(page?.pageNumber ?? index + 1);
+      return {
+        id: `${record.id}:p${pageNumber}`,
+        tool: record.name,
+        text,
+        entities: [],
+        dimensions: ["crop_suitability"] as EvidenceDimension[],
+        geographicScope: [],
+        authorityDomains: ["retrieved_document"],
+        source: typeof data.title === "string" ? `${data.title} p.${pageNumber}` : undefined,
+      };
+    }).filter((unit) => unit.text.length > 0);
+  }
   if (Array.isArray(data.candidates)) {
     return data.candidates.slice(0, 4).map((candidate, index) => {
       const item = asRecord(candidate);
@@ -189,14 +206,14 @@ export function semanticSummary(text: string): string {
   let summary = "";
   for (const sentence of sentences) {
     const next = summary ? `${summary} ${sentence}` : sentence;
-    if (next.length > 420 && summary) break;
+    if (next.length > 240 && summary) break;
     summary = next;
-    if (summary.length >= 420) break;
+    if (summary.length >= 240) break;
   }
-  if (summary.length <= 420) return summary;
-  const cut = summary.slice(0, 420);
+  if (summary.length <= 240) return summary;
+  const cut = summary.slice(0, 240);
   const space = cut.lastIndexOf(" ");
-  return space > 240 ? cut.slice(0, space) : cut;
+  return space > 120 ? cut.slice(0, space) : cut;
 }
 
 /** What the model sees on the next turn. Full blocks stay on the server record. */
@@ -219,6 +236,21 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
         };
       }),
     };
+  } else if (data && Array.isArray(data.pages)) {
+    nextData = {
+      title: data.title,
+      pageCount: data.pageCount,
+      pages: data.pages.slice(0, 2).map((item) => {
+        const page = asRecord(item);
+        return { pageNumber: page?.pageNumber, text: semanticSummary(String(page?.text ?? "")) };
+      }),
+      tables: Array.isArray(data.tables) ? data.tables.slice(0, 2) : [],
+    };
+  } else if (data && Array.isArray(data.images)) {
+    nextData = {
+      note: data.note,
+      images: data.images.slice(0, 4),
+    };
   } else if (name === "resolve_location" && data) {
     nextData = {
       ...data,
@@ -237,7 +269,7 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
 }
 
 export function foldToolContent(content: string): string {
-  if (content.length < 900) return content;
+  if (content.length < 480) return content;
   try {
     const parsed = JSON.parse(content) as {
       status?: string;

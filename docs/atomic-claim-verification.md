@@ -1,5 +1,7 @@
 # Atomic claim verification
 
+Superseded for the current system by `docs/final-ai-agent-architecture.md`. The checker described here is still the one in `src/claims/atomic.ts`.
+
 `POST /api/ai/query` still drafts an answer in the tool loop, then checks that draft before it is returned. The check is `verifyAtomicClaims` in `src/claims/atomic.ts`. The farmer wrapper is `groundAnswer` in `src/graphs/farmer/verify.ts`. The research, market, and root graphs call the same decisions through `ClaimVerificationEngine` in `src/claims/verifier.ts`.
 
 ## Pipeline

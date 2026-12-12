@@ -8,7 +8,7 @@ import { FetchEngine } from "../../search/fetch/engine.js";
 import { classifySourceUrl } from "../../ingestion/source-policy.js";
 import { LankaPriceStateSchema } from "../../schemas/state.js";
 import type { PriceFacts } from "./price-answer.js";
-import { htmlToBlocks, selectBlocks } from "./evidence-ir.js";
+import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
 import { resolvePlace } from "./locations.js";
 import type { FarmerTools, ToolContext, ToolEnvelope } from "./types.js";
 
@@ -289,6 +289,50 @@ export const productionTools: FarmerTools = {
           }));
           if (!blocks.length) return { status: "NO_DATA", warnings: ["The page had no block that matched the question."], nextActions: ["inspect a different source"], meta: { tool: name, latencyMs: 0 } };
           return { status: "OK", data: { url, sourceType: policy.decision, blocks }, evidenceRefs: blocks.map((block) => block.id), meta: { tool: name, latencyMs: fetched.durationMs } };
+        }
+        case "inspect_document": {
+          const url = String(args.url);
+          const policy = classifySourceUrl(url);
+          if (policy.decision === "REJECTED") return { status: "ERROR", warnings: ["That address is not allowed."], meta: { tool: name, latencyMs: 0 } };
+          const fetched = await fetcher.fetch(url, { timeoutMs: 12_000, maxRetries: 0, maxSizeInBytes: 8_000_000 });
+          if (!fetched.body || !fetched.contentType.includes("pdf")) {
+            return { status: "NO_DATA", warnings: ["That address did not return a PDF."], nextActions: ["inspect_source for an HTML page"], meta: { tool: name, latencyMs: fetched.durationMs } };
+          }
+          const { PdfExtractor } = await import("../../ingestion/pdf/extractor.js");
+          const extracted = await new PdfExtractor().extract(fetched.body, fetched.finalUrl);
+          const query = String(args.query).toLowerCase();
+          const pages = extracted.pages
+            .map((page) => ({ pageNumber: page.pageNumber, text: page.text.slice(0, 500) }))
+            .filter((page) => page.text.toLowerCase().includes(query.slice(0, 24)) || extracted.pages.length <= 2)
+            .slice(0, 3);
+          const tables = extracted.tables.slice(0, 4).map((table) => ({
+            pageNumber: table.pageNumber,
+            title: table.tableTitle,
+            headers: table.headers,
+            row: table.row,
+          }));
+          if (!pages.length && !tables.length) return { status: "NO_DATA", warnings: ["The PDF had no extractable text. OCR is not configured."], meta: { tool: name, latencyMs: fetched.durationMs } };
+          return {
+            status: "OK",
+            data: { url: fetched.finalUrl, title: extracted.title, pageCount: extracted.pageCount, pages, tables },
+            evidenceRefs: pages.map((page) => `pdf:${extracted.title}:p${page.pageNumber}`),
+            meta: { tool: name, latencyMs: fetched.durationMs },
+          };
+        }
+        case "discover_images": {
+          const query = String(args.query);
+          const hits = await search.search(`${query} site:gov.lk`, 4);
+          const images: Array<{ url: string; caption?: string; source: string }> = [];
+          for (const hit of hits) {
+            if (images.length >= 4) break;
+            const policy = classifySourceUrl(hit.url);
+            if (policy.decision === "REJECTED") continue;
+            const fetched = await fetcher.fetch(hit.url, { timeoutMs: 8000, maxRetries: 0, maxSizeInBytes: 1_000_000 });
+            if (!fetched.html) continue;
+            images.push(...imagesFromHtml(fetched.html, fetched.finalUrl).slice(0, 2));
+          }
+          if (!images.length) return { status: "NO_DATA", warnings: ["No captioned official image was found. An image would not confirm a diagnosis."], meta: { tool: name, latencyMs: 0 } };
+          return { status: "OK", data: { images: images.slice(0, 4), note: "Images illustrate a source page. They are not a confirmed diagnosis." }, meta: { tool: name, latencyMs: 0 } };
         }
         case "investigate_crop_problem": {
           const { CropInvestigationGraphRunner } = await import("../crop/index.js");

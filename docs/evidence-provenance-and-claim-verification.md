@@ -1,5 +1,7 @@
 # Evidence scope and claim checks
 
+Superseded for the current system by `docs/final-ai-agent-architecture.md`. This file records why two records cannot be fused.
+
 `POST /api/ai/query` still uses the farmer tool loop. This note covers the check that stops two true fragments from becoming a third fact.
 
 The failure this closes: `resolve_location` said Badulla is in Uva Province, and a Department of Agriculture page said tomato is unsuitable in the up-country wet zone. The model wrote that Badulla is in that zone. Neither record said that.

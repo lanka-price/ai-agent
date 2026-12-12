@@ -1,5 +1,7 @@
 # Agent token use
 
+Superseded for the current system by `docs/final-ai-agent-architecture.md`. The measurements below are the baseline the final note compares against.
+
 Measured locally on 12 Dec 2026 from the farmer prompt, the Zod tool schemas, and the previous DeepSeek trace. Character counts divided by 4 are estimates. Provider `input_tokens` are exact when the API returns them. The graph records both on `output.turns`.
 
 ## Where the 18,730 input tokens came from

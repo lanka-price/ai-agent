@@ -117,7 +117,7 @@ export interface FarmerToolSpec {
   schema: z.ZodObject<z.ZodRawShape>;
 }
 
-export const CAPABILITY_GROUPS = ["MARKET", "WEATHER", "CROP", "RESEARCH", "LEARNING"] as const;
+export const CAPABILITY_GROUPS = ["MARKET", "WEATHER", "CROP", "RESEARCH", "DOCUMENT", "IMAGE", "LEARNING"] as const;
 export type CapabilityGroup = (typeof CAPABILITY_GROUPS)[number];
 
 export interface ToolContext {

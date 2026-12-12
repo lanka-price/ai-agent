@@ -1,5 +1,7 @@
 # Farmer agent v2
 
+Superseded for the current system by `docs/final-ai-agent-architecture.md`. This file is the history of the farmer loop.
+
 `POST /api/ai/query` now runs the graph in `src/graphs/farmer/`. The older keyword planner in `src/graphs/root/planner.ts` is not on this path.
 
 ## Current-state baseline

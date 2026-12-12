@@ -87,8 +87,18 @@ describe("atomic claims", () => {
   });
 
   it("decides adversarial, paraphrase, contradiction, and Sinhala and Tamil claims", () => {
-    expect(cases.length).toBeGreaterThanOrEqual(50);
-    for (const row of cases) {
+    const crops = ["Tomato", "Carrot", "Cabbage", "Potato", "Onion", "Brinjal", "Pumpkin", "Beans"];
+    const generated = crops.flatMap((crop) => [
+      { claim: `${crop} prefers cool conditions.`, units: [unit(`ev_${crop}`, `${crop} prefers cool conditions.`, ["crop_suitability"])], verdict: "SUPPORTED" as const },
+      { claim: `${crop} is unsuitable in Badulla.`, units: [location, unit(`ev_${crop}z`, `${crop} is not suitable for the up-country wet zone.`, ["crop_suitability"])], verdict: "NOT_ENOUGH_EVIDENCE" as const },
+      { claim: `${crop} is recommended in the up-country wet zone.`, units: [unit(`ev_${crop}n`, `${crop} is not suitable for the up-country wet zone.`, ["crop_suitability"])], verdict: "CONTRADICTED" as const },
+      { claim: `Use copper on ${crop}.`, units: [unit(`ev_${crop}t`, `Copper is recommended for tomato blight.`, ["treatment"])], verdict: "NOT_ENOUGH_EVIDENCE" as const },
+      { claim: `Rainfall caused the ${crop} price to rise.`, units: [price, rain], verdict: "NOT_ENOUGH_EVIDENCE" as const },
+      { claim: `${crop} belongs to Sri Lanka's Uva Province.`, units: [location], verdict: "NOT_ENOUGH_EVIDENCE" as const },
+    ]);
+    const all = [...cases, ...generated];
+    expect(all.length).toBeGreaterThanOrEqual(100);
+    for (const row of all) {
       const decision = decideClaim({
         id: "c",
         text: row.claim,
@@ -106,7 +116,7 @@ describe("atomic claims", () => {
     const full = JSON.stringify({ status: "OK", data: { blocks: [{ id: "ev", text: block }] } });
     const compact = JSON.stringify({ status: "OK", facts: [{ id: "ev", summary: semanticSummary(block) }] });
     expect(semanticSummary(block)).toContain("not suitable");
-    expect(semanticSummary(block).length).toBeLessThanOrEqual(420);
+    expect(semanticSummary(block).length).toBeLessThanOrEqual(240);
     expect(compact.length).toBeLessThan(full.length);
     const all = schemaCharacters(toolCatalog);
     const narrowed = schemaCharacters(toolsFor(groupsForQuestion("I live in Badulla. What vegetables should I grow?")));

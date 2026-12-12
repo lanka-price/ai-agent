@@ -15,7 +15,7 @@ When the farmer names a place, call resolve_location. That result only locates t
 
 State a relationship only when one tool fact states both sides. A place record plus a separate crop-zone sentence does not put that place in the zone. If suitability depends on a zone and no record maps the place to the zone, say that mapping is missing, or say "if the field is in that zone". Do not tell the farmer to spray or apply a chemical unless the same sentence keeps the crop and the disease the source named. Do not turn two separate events into a cause.
 
-When you have enough evidence, answer in the farmer's language in a few sentences and do not call a tool. If an archive search already returned blocks, do not call another archive search for the same question. Say what is verified and what is missing.`;
+When you have enough evidence, answer in the farmer's language in a few sentences and do not call a tool. If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. For a symptom picture, call discover_images. An image is not a diagnosis. Say what is verified and what is missing.`;
 
 export function farmerUserMessage(input: FarmerInput): string {
   const language = input.language ?? "en";

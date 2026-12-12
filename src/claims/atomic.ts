@@ -164,6 +164,23 @@ function candidates(claim: AtomicClaim, units: EvidenceUnit[]): EvidenceUnit[] {
 }
 
 export function decideClaim(input: AtomicClaim, units: EvidenceUnit[]): ClaimDecision {
+  if (units.length > 1 && classify(input.text) !== "UNCERTAINTY_STATEMENT") {
+    let contradicted: ClaimDecision | undefined;
+    let fallback: ClaimDecision | undefined;
+    for (const unit of units) {
+      const decision = decideClaim(input, [unit]);
+      if (decision.verdict === "SUPPORTED") return decision;
+      if (decision.verdict === "CONTRADICTED") contradicted = decision;
+      else fallback = decision;
+    }
+    return contradicted ?? fallback ?? {
+      claim: { ...input, type: classify(input.text) },
+      verdict: "NOT_ENOUGH_EVIDENCE",
+      tier: 2,
+      evidenceIds: [],
+      reason: "No single record states this. Separate records were not joined into a new fact.",
+    };
+  }
   const claim = { ...input, type: classify(input.text) };
   if (claim.type === "UNCERTAINTY_STATEMENT" || claim.type === "CONDITIONAL" || (HEDGE.test(claim.text) && !( /\bif\b/i.test(claim.text) && IF_ASSERTS.test(claim.text) && !UNCERTAINTY.test(claim.text)))) {
     return { claim, verdict: "SUPPORTED", tier: 1, evidenceIds: [], reason: "The sentence does not state the relationship as a fact." };

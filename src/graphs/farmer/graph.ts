@@ -10,6 +10,7 @@ import { FARMER_SYSTEM_PROMPT, farmerUserMessage } from "./prompt.js";
 import { explicitPriceTarget } from "./references.js";
 import { isPriceFacts, priceClaim, priceResponse } from "./price-answer.js";
 import { compactToolContent, contextBreakdown, foldOldToolMessages } from "./evidence-scope.js";
+import { reportFromRecords } from "./report.js";
 import { budgetLimitation, groundAnswer } from "./verify.js";
 import {
   CAPABILITY_GROUPS,
@@ -217,9 +218,9 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         let envelope;
         if (!spec || !visible.has(call.name)) {
           envelope = { status: "ERROR" as const, warnings: [`${call.name} is not available for this question.`], meta: { tool: call.name, latencyMs: 0 } };
-        } else if (call.name === "discover_sources" && bag.webSearches >= budgets.maxWebSearches) {
+        } else if ((call.name === "discover_sources" || call.name === "discover_images") && bag.webSearches >= budgets.maxWebSearches) {
           envelope = { status: "ERROR" as const, warnings: ["Web search budget is used up."], nextActions: ["answer from the evidence already retrieved"], meta: { tool: call.name, latencyMs: 0 } };
-        } else if (call.name === "inspect_source" && bag.fetches >= budgets.maxFetchedSources) {
+        } else if ((call.name === "inspect_source" || call.name === "inspect_document") && bag.fetches >= budgets.maxFetchedSources) {
           envelope = { status: "ERROR" as const, warnings: ["Source reading budget is used up."], meta: { tool: call.name, latencyMs: 0 } };
         } else {
           const parsed = spec.schema.safeParse(call.args);
@@ -233,8 +234,8 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
             envelope.meta = { ...envelope.meta, tool: call.name, latencyMs: envelope.meta?.latencyMs || Math.max(0, now() - started) };
           }
         }
-        if (call.name === "discover_sources") bag.webSearches += 1;
-        if (call.name === "inspect_source") bag.fetches += 1;
+        if (call.name === "discover_sources" || call.name === "discover_images") bag.webSearches += 1;
+        if (call.name === "inspect_source" || call.name === "inspect_document") bag.fetches += 1;
         const record: ToolExecutionRecord = { id: call.id, name: call.name, args: call.args, envelope };
         bag.executed = [...bag.executed, record];
         bag.toolTrace = [...bag.toolTrace, call.name];
@@ -293,6 +294,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           evidence: bag.evidence,
           sources: [],
           actions: [],
+          report: reportFromRecords(bag.executed, [...new Set(bag.limitations)]),
         });
       }
       emitProgress(input.runId, bag.tasks.map((task) => task.status === "running" ? { ...task, status: "complete" as const } : task), "answer.completed", { tools: bag.toolTrace });

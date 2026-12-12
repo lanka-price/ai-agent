@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { HtmlCleaner } from "../../search/html/cleaner.js";
 
-export type EvidenceBlockType = "heading" | "paragraph" | "list" | "table";
+export type EvidenceBlockType = "heading" | "paragraph" | "list" | "table" | "image";
 
 export interface EvidenceBlock {
   id: string;
@@ -10,6 +10,8 @@ export interface EvidenceBlock {
   text?: string;
   headingPath?: string[];
   table?: { headers: string[]; rows: string[][] };
+  image?: { url: string; alt?: string; caption?: string };
+  pageNumber?: number;
   relevance?: number;
   contentHash: string;
 }
@@ -133,6 +135,23 @@ export function blocksToMarkdown(blocks: EvidenceBlock[]): string {
 
 export function estimateTokens(value: string): number {
   return Math.ceil(value.length / 4);
+}
+
+/** Images on a fetched page. Icons, pixels, and data URLs are dropped. */
+export function imagesFromHtml(html: string, pageUrl: string): Array<{ url: string; caption?: string; source: string }> {
+  const found: Array<{ url: string; caption?: string; source: string }> = [];
+  const tags = html.match(/<img\b[^>]*>/gi) ?? [];
+  for (const tag of tags.slice(0, 40)) {
+    const src = tag.match(/\bsrc=["']([^"']+)["']/i)?.[1];
+    const alt = tag.match(/\balt=["']([^"']*)["']/i)?.[1]?.replace(/\s+/g, " ").trim();
+    if (!src || src.startsWith("data:") || /logo|icon|sprite|pixel|spacer|banner/i.test(src)) continue;
+    let url: string;
+    try { url = new URL(src, pageUrl).toString(); } catch { continue; }
+    if (!/^https?:\/\//i.test(url)) continue;
+    found.push({ url, caption: alt || undefined, source: pageUrl });
+    if (found.length >= 6) break;
+  }
+  return found;
 }
 
 /** Measured comparison of representations. Callers record the numbers; this does not claim a winner. */

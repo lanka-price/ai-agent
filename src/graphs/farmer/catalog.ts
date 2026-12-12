@@ -101,6 +101,18 @@ export const toolCatalog: FarmerToolSpec[] = [
     }),
   },
   {
+    name: "inspect_document",
+    group: "DOCUMENT",
+    description: "Read one PDF bulletin. Returns page text and detected table rows with page numbers. Use a url from discover_sources. Do not invent cells that are not in the file.",
+    schema: z.object({ url: z.string().url(), query: z.string().min(3).max(300) }),
+  },
+  {
+    name: "discover_images",
+    group: "IMAGE",
+    description: "Find captioned images on official pages for a symptom, pest, or crop stage. Returns image URL, caption, and source page. An image is not a diagnosis.",
+    schema: z.object({ query: z.string().min(3).max(300) }),
+  },
+  {
     name: "get_agriculture_lesson_evidence",
     group: "LEARNING",
     description: "Retrieve archived guidance for a farming topic the farmer asked to learn. Returns evidence blocks, not a lesson script. If NO_DATA, call discover_sources. Do not recycle an unrelated crop lesson.",
@@ -133,6 +145,8 @@ export function groupsForQuestion(message: string): CapabilityGroup[] {
   if (/price|cost|\brs\b|rupee|expensive|cheap|\bhigh\b|rise|rose|fell|මිල|விலை|කීයද/.test(q)) groups.add("MARKET");
   if (/rain|weather|වැස්|කාලගුණ|மழை|வானிலை|grow|plant|harvest|cultiv|vegetable|වව|වගා/.test(q)) groups.add("WEATHER");
   if (/leaf|curl|pest|disease|insect|spray|symptom|whitefly|රෝග|කොළ|நோய்|பூச்சி/.test(q)) groups.add("CROP");
+  if (/pdf|bulletin|document|table|පත්‍රිකා|ஆவண/.test(q)) groups.add("DOCUMENT");
+  if (/image|photo|picture|diagram|symptom|pest|disease|පින්තූර|படம்/.test(q)) groups.add("IMAGE");
   if (/teach|learn|how do i|how to|පාඩම|கற்று|cultiv/.test(q)) groups.add("LEARNING");
   return [...groups];
 }
