@@ -20,7 +20,14 @@ export class WeatherTool {
     const provider = getWeatherProvider();
     try {
       const current = await provider.current(input.location);
-      const summary = `Verified ${provider.name} observation for ${current.location}: ${current.condition}, ${current.temperatureC}°C, humidity ${current.humidityPercent}%, precipitation ${current.precipitationMm} mm.`;
+      const humidity = current.humidityPct ?? current.humidityPercent;
+      const rain = current.rainfallMm ?? current.precipitationMm;
+      const parts = [`Verified ${current.source || provider.name} observation for ${current.location}`];
+      if (current.condition) parts.push(current.condition);
+      if (current.temperatureC !== undefined) parts.push(`${current.temperatureC}°C`);
+      if (humidity !== undefined) parts.push(`humidity ${humidity}%`);
+      if (rain !== undefined) parts.push(`rainfall ${rain} mm`);
+      const summary = `${parts.join(", ")}.`;
       return { status: "OK", location: current.location, message: summary, summary, current };
     } catch (error) {
       const message = error instanceof WeatherProviderUnavailableError

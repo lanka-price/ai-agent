@@ -103,7 +103,7 @@ export const toolCatalog: FarmerToolSpec[] = [
   {
     name: "inspect_document",
     group: "DOCUMENT",
-    description: "Read one PDF bulletin. Returns page text and detected table rows with page numbers. Use a url from discover_sources. Do not invent cells that are not in the file.",
+    description: "Read one PDF bulletin. Text pages stay as text. A page with no text layer is read by OCR and tagged. Returns page text and detected table rows with page numbers. Use a url from discover_sources. Do not invent cells that are not in the file.",
     schema: z.object({ url: z.string().url(), query: z.string().min(3).max(300) }),
   },
   {

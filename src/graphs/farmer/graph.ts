@@ -47,6 +47,7 @@ interface RunBag {
   decideToolCounts: number[];
   usage: FarmerOutput["usage"];
   turns: ContextTurn[];
+  semantic?: FarmerOutput["semantic"];
 }
 
 const Channel = Annotation.Root({
@@ -264,14 +265,15 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       bag.route = "agent";
       return { bag };
     })
-    .addNode("verify", (state) => {
+    .addNode("verify", async (state) => {
       const bag = state.bag;
       if (bag.terminal) return { bag: { ...bag, route: "compose" as const } };
       const relational = /up[- ]country|wet zone|caused|because of|diagnosed|leaf curl virus|\b(use|spray|apply)\b/i.test(bag.text);
       const goal = relational ? "Check whether each relationship is stated by one record" : "Check the answer against the records";
       const running = [...bag.tasks, { id: "verify", type: "verify_claims", goal, status: "running" as const }];
       emitProgress(input.runId, running, "verification.started", {});
-      const grounded = groundAnswer(bag.text, bag.executed, language);
+      const grounded = await groundAnswer(bag.text, bag.executed, language);
+      bag.semantic = grounded.semantic;
       bag.text = grounded.text;
       bag.claims = grounded.claims;
       bag.evidence = grounded.evidence;
@@ -335,5 +337,6 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     decideToolCounts: bag.decideToolCounts,
     usage: bag.usage,
     turns: bag.turns,
+    semantic: bag.semantic,
   };
 }

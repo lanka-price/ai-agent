@@ -53,6 +53,6 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
         }
       : undefined,
   });
-  logger.info({ requestId: output.requestId, intent: output.intent, tools: output.toolTrace, tokens: output.usage }, "Farmer agent finished");
+  logger.info({ requestId: output.requestId, intent: output.intent, tools: output.toolTrace, tokens: output.usage, semantic: output.semantic }, "Farmer agent finished");
   return output;
 }

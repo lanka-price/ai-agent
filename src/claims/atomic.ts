@@ -45,9 +45,9 @@ const FUNCTION = new Set([
 
 const CAUSAL = /caused|because|due to|resulted|led to|contributor|හේතු|නිසා|காரண/;
 const CONFIRM = /confirm|diagnos|infected|tested positive|තහවුරු|உறுதி/;
-const NEG = /(?:^|[^a-z])(not|no|never|unsuitable|except|cannot|without|නැත|නොවේ|නොමැත|இல்லை|அல்ல)(?![a-z])/i;
+const NEG = /(?:^|[^a-z])(not|no|never|unsuitable|except|cannot|without|නැත|නොවේ|නොමැත|නුසුදුසු|இல்லை|அல்ல|பொருத்தமற்ற|ஏற்றமில்லை)(?![a-z])/i;
 const ZONE_WORD = /wet|dry|zone|up-country|upcountry|highland|belt|agro/;
-const UNIVERSAL = /\ball crops\b|\bevery crop\b|\bany crop\b/i;
+const UNIVERSAL = /\ball crops\b|\bevery crop\b|\bany crop\b|\bon crops\b/i;
 const HEDGE = /\b(if|whether|do not have evidence|don't have evidence|cannot confirm|can't confirm|i do not|i don't|no evidence|not enough evidence|මට සාක්ෂි නැත|ஆதாரம் இல்லை)\b/i;
 const UNCERTAINTY = /\b(do not have evidence|don't have evidence|cannot confirm|can't confirm|i do not|i don't|no evidence|not enough evidence|whether|මට සාක්ෂි නැත|ஆதாரம் இல்லை)\b/i;
 const IF_ASSERTS = /\b(suitable|within|range|recommend|should grow|should plant)\b/i;
@@ -67,11 +67,15 @@ function distinctive(text: string): string[] {
   return tokens(text).filter((token) => !OPTIONAL_GEO.has(token) && !POLARITY_TOKENS.has(token));
 }
 
-function negative(text: string): boolean {
+export function hasNegation(text: string): boolean {
   return NEG.test(text) || /\bnot recommended\b|\bno evidence\b/i.test(text);
 }
 
-function placesIn(text: string): string[] {
+function negative(text: string): boolean {
+  return hasNegation(text);
+}
+
+export function placesIn(text: string): string[] {
   return placeNames().filter((place) => mentions(text, place));
 }
 
@@ -272,9 +276,18 @@ export function decideClaim(input: AtomicClaim, units: EvidenceUnit[]): ClaimDec
   return { claim, verdict: "NOT_ENOUGH_EVIDENCE", tier: 2, evidenceIds: [], reason: "No single record states this. Separate records were not joined into a new fact." };
 }
 
-export function verifyAtomicClaims(draft: string, units: EvidenceUnit[]): { text: string; decisions: ClaimDecision[]; dropped: number } {
+export async function verifyAtomicClaims(
+  draft: string,
+  units: EvidenceUnit[],
+  upgrade?: (claim: AtomicClaim, units: EvidenceUnit[], decision: ClaimDecision) => Promise<ClaimDecision>,
+): Promise<{ text: string; decisions: ClaimDecision[]; dropped: number }> {
   const claims = extractAtomicClaims(draft);
-  const decisions = claims.map((claim) => decideClaim(claim, units));
+  const decisions: ClaimDecision[] = [];
+  for (const claim of claims) {
+    let decision = decideClaim(claim, units);
+    if (upgrade && decision.verdict === "NOT_ENOUGH_EVIDENCE") decision = await upgrade(claim, units, decision);
+    decisions.push(decision);
+  }
   const sentences = draft.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
   const pieces: string[] = [];
   sentences.forEach((sentence, index) => {

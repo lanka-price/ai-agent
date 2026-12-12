@@ -97,6 +97,13 @@ export interface FarmerOutput {
   usage: TokenUsage;
   /** Per model call. Token parts are character estimates. Provider totals are exact when the API sends them. */
   turns?: ContextTurn[];
+  /** Same-record paraphrase checks. Kept separate from the agent loop totals. */
+  semantic?: {
+    inputTokens: number;
+    outputTokens: number;
+    calls: number;
+    cacheHits: number;
+  };
 }
 
 export interface ModelDecision {

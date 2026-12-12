@@ -151,7 +151,7 @@ describe("claim provenance", () => {
     expect(output.response.content).not.toContain("615");
   });
 
-  it("sends the model a shorter scoped block than the stored page text", () => {
+  it("sends the model a shorter scoped block than the stored page text", async () => {
     const text = `Tomato is unsuitable in the up-country wet zone. ${"padding ".repeat(400)}`;
     const envelope: ToolEnvelope = {
       status: "OK",
@@ -165,15 +165,15 @@ describe("claim provenance", () => {
     expect(compact).toContain("cultivation");
     const parsed = JSON.parse(compact) as { data: { blocks: Array<{ text: string }> } };
     expect(parsed.data.blocks[0].text.length).toBeLessThanOrEqual(420);
-    const grounded = groundAnswer("Badulla is in Uva Province.", [location], "en");
+    const grounded = await groundAnswer("Badulla is in Uva Province.", [location], "en");
     expect(grounded.text).toContain("Uva");
   });
 
-  it("keeps an administrative sentence that one location record states", () => {
+  it("keeps an administrative sentence that one location record states", async () => {
     const unit = unitsFromRecord(location)[0];
     expect(unit.text).toContain("Uva");
     expect(unit.dimensions).not.toContain("agro_ecological_zone");
-    const grounded = groundAnswer("Badulla is in Badulla District, Uva Province.", [location], "en");
+    const grounded = await groundAnswer("Badulla is in Badulla District, Uva Province.", [location], "en");
     expect(grounded.text).toContain("Uva Province");
   });
 });

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.tessdata/
 coverage/
 .env
 .env*.local

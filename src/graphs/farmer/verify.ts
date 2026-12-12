@@ -2,6 +2,7 @@ import type { Claim } from "../../schemas/claim.js";
 import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
 import { unitsFromRecords } from "./evidence-scope.js";
 import { verifyAtomicClaims } from "../../claims/atomic.js";
+import { resetSemanticUsage, sameRecordEntailment, semanticEligible, semanticUsage } from "../../claims/semantic.js";
 import { isPriceFacts, officialPriceSentence, priceClaim, type PriceFacts } from "./price-answer.js";
 
 const DOSE = /\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\s*\/\s*(?:l|ha|acre|plant)/i;
@@ -86,11 +87,52 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
   return copy[language][kind];
 }
 
-export function groundAnswer(
+function documentLimitations(records: ToolExecutionRecord[], language: "en" | "si" | "ta"): string[] {
+  let ocr = false;
+  let low = false;
+  let uncertain = false;
+  for (const record of records) {
+    for (const warning of record.envelope.warnings ?? []) {
+      if (/TABLE_EXTRACTION_UNCERTAIN/.test(warning)) uncertain = true;
+      if (/OCR confidence/i.test(warning)) low = true;
+    }
+    const data = record.envelope.data;
+    if (!data || typeof data !== "object" || !Array.isArray((data as { pages?: unknown[] }).pages)) continue;
+    for (const page of (data as { pages: Array<{ extractionMethod?: string; ocrConfidence?: number }> }).pages) {
+      if (page.extractionMethod !== "ocr") continue;
+      ocr = true;
+      if ((page.ocrConfidence ?? 100) < 60) low = true;
+    }
+  }
+  const notes: string[] = [];
+  if (low) {
+    notes.push(language === "si"
+      ? "PDF පෙළෙන් කොටසක් අඩු විශ්වාසයකින් යුත් OCR කියවීමකි. ඒක නිවැරදි උපුටා දැක්වීමක් නොවේ."
+      : language === "ta"
+        ? "PDF உரையின் ஒரு பகுதி குறைந்த நம்பிக்கை OCR வாசிப்பு. அது சரியான மேற்கோள் அல்ல."
+        : "Some PDF text came from low-confidence OCR and is not an exact reading.");
+  } else if (ocr) {
+    notes.push(language === "si"
+      ? "PDF පෙළෙන් කොටසක් අකුරු හඳුනාගැනීමෙන් කියවා ඇත."
+      : language === "ta"
+        ? "PDF உரையின் ஒரு பகுதி எழுத்துணர்வியால் வாசிக்கப்பட்டது."
+        : "Some PDF text was read by optical character recognition.");
+  }
+  if (uncertain) {
+    notes.push(language === "si"
+      ? "ස්කෑන් කළ වගුවක් නිවැරදිව ගොඩනගන්න බැරි නිසා ඒ කොටු භාවිතා කළේ නැහැ."
+      : language === "ta"
+        ? "ஸ்கேன் செய்யப்பட்ட அட்டவணை அமைக்க முடியவில்லை, அதன் கட்டங்கள் பயன்படுத்தப்படவில்லை."
+        : "A scanned table could not be reconstructed, so its cells were not used.");
+  }
+  return notes;
+}
+
+export async function groundAnswer(
   draft: string,
   records: ToolExecutionRecord[],
   language: "en" | "si" | "ta"
-): { text: string; limitations: string[]; claims: Claim[]; evidence: Array<{ id: string; source?: string; note: string }> } {
+): Promise<{ text: string; limitations: string[]; claims: Claim[]; evidence: Array<{ id: string; source?: string; note: string }>; semantic: ReturnType<typeof semanticUsage> }> {
   const allowedPrices = priceNumbers(records);
   const blob = evidenceBlob(records);
   const units = unitsFromRecords(records);
@@ -128,7 +170,21 @@ export function groundAnswer(
     kept.push(sentence);
   }
 
-  const atomic = verifyAtomicClaims(kept.join(" "), units);
+  resetSemanticUsage();
+  let modelBudget = 4;
+  const atomic = await verifyAtomicClaims(kept.join(" "), units, async (claim, allUnits, decision) => {
+    if (!semanticEligible(claim) || modelBudget <= 0) return decision;
+    const judged = await sameRecordEntailment(claim, allUnits, modelBudget);
+    modelBudget -= judged.modelCalls;
+    if (judged.verdict === "UNCHANGED") return decision;
+    return {
+      ...decision,
+      verdict: judged.verdict === "SUPPORTED" ? "SUPPORTED" : "CONTRADICTED",
+      tier: 3,
+      evidenceIds: judged.evidenceId ? [judged.evidenceId] : [],
+      reason: judged.reason,
+    };
+  });
   if (atomic.dropped) limitations.push(note(language, "relation"));
   const official = latestOfficialPrice(records);
   let text = atomic.text.trim();
@@ -158,6 +214,10 @@ export function groundAnswer(
         ? "இந்தக் கேள்விக்கு உறுதிப்படுத்தப்பட்ட பதிவு இங்கிருந்து கிடைக்கவில்லை."
         : "There is no verified record here for that part of the question.";
   }
+  for (const line of documentLimitations(records, language)) {
+    limitations.push(line);
+    if (!text.includes(line)) text = `${text} ${line}`.trim();
+  }
 
   const claims = official && text.includes(String(official.modalPrice)) ? [priceClaim(official)] : [];
   const evidence = records.flatMap((record) => (record.envelope.evidenceRefs ?? []).map((id) => ({
@@ -165,7 +225,7 @@ export function groundAnswer(
     source: record.name,
     note: record.envelope.status,
   })));
-  return { text, limitations: [...new Set(limitations)], claims, evidence };
+  return { text, limitations: [...new Set(limitations)], claims, evidence, semantic: semanticUsage() };
 }
 
 export function budgetLimitation(language: "en" | "si" | "ta"): string {

@@ -3,15 +3,24 @@ import { createRequire } from "node:module";
 import { dirname, join, sep } from "node:path";
 import { TextChunk } from "../../search/indexing/chunker.js";
 import { DocumentChunker } from "../../search/indexing/chunker.js";
+import { ocrPdfPages } from "./ocr.js";
 
 export interface PdfTableEvidence {
   pageNumber: number; tableTitle?: string; headers: string[]; row: Record<string, string>;
   normalizedEntities?: { commodityId?: number; marketId?: number; date?: string; unit?: string };
 }
-export interface PdfPage { pageNumber: number; text: string; }
+export interface PdfPage {
+  pageNumber: number;
+  text: string;
+  extractionMethod: "text" | "ocr";
+  ocrConfidence?: number;
+}
 export interface PdfExtractionResult {
   title: string; author?: string; subject?: string; pageCount: number; pages: PdfPage[];
-  tables: PdfTableEvidence[]; chunks: TextChunk[];
+  tables: PdfTableEvidence[]; chunks: TextChunk[]; warnings: string[];
+}
+export interface PdfExtractOptions {
+  language?: "en" | "si" | "ta";
 }
 
 type PositionedItem = { text: string; x: number; y: number };
@@ -21,7 +30,7 @@ const standardFontDataUrl = join(dirname(require.resolve("pdfjs-dist/package.jso
 export class PdfExtractor {
   private chunker = new DocumentChunker();
 
-  async extract(bytes: Uint8Array, fallbackTitle: string): Promise<PdfExtractionResult> {
+  async extract(bytes: Uint8Array, fallbackTitle: string, options: PdfExtractOptions = {}): Promise<PdfExtractionResult> {
     if (new TextDecoder().decode(bytes.slice(0, 5)) !== "%PDF-") throw new Error("PDF_PARSE_FAILED: invalid PDF signature");
     const loading = getDocument({ data: bytes.slice(), isEvalSupported: false, useWorkerFetch: false, standardFontDataUrl });
     try {
@@ -31,7 +40,8 @@ export class PdfExtractor {
       const title = typeof info.Title === "string" && info.Title.trim() ? info.Title.trim() : fallbackTitle;
       const pages: PdfPage[] = [];
       const tables: PdfTableEvidence[] = [];
-      const chunks: TextChunk[] = [];
+      const warnings: string[] = [];
+      const weak: number[] = [];
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
         const page = await pdf.getPage(pageNumber);
         const content = await page.getTextContent();
@@ -39,13 +49,54 @@ export class PdfExtractor {
           .map((item) => ({ text: item.str.trim(), x: Number(item.transform?.[4] ?? 0), y: Number(item.transform?.[5] ?? 0) }));
         const lines = this.lines(items);
         const text = lines.map((line) => line.map((item) => item.text).join(" ")).join("\n").trim();
-        if (text) {
-          pages.push({ pageNumber, text });
-          chunks.push(...this.chunker.chunkText(`${title}\nPage ${pageNumber}\n\n${text}`, 2_400, 320, {
-            contentKind: "pdf_prose", documentTitle: title, pageNumber,
-          }));
+        const letters = text.match(/\p{L}/gu)?.length ?? 0;
+        if (letters >= 40) {
+          pages.push({ pageNumber, text, extractionMethod: "text" });
+          tables.push(...this.tables(lines, pageNumber));
+        } else weak.push(pageNumber);
+      }
+      const ocrTargets = weak.slice(0, 3);
+      if (weak.length > ocrTargets.length) warnings.push("OCR read the first 3 scanned pages.");
+      if (ocrTargets.length) {
+        try {
+          const language = options.language ?? "en";
+          let recognized = await ocrPdfPages(bytes, ocrTargets, language);
+          const retryPages = recognized.filter((page) => this.ocrLetters(page.text) >= 12 && page.confidence < 45).map((page) => page.pageNumber);
+          const alternate = language === "en" ? "si" : "en";
+          if (retryPages.length) {
+            const second = await ocrPdfPages(bytes, retryPages, alternate);
+            recognized = recognized.map((page) => second.find((item) => item.pageNumber === page.pageNumber && item.confidence > page.confidence) ?? page);
+          }
+          for (const page of recognized) {
+            const letters = this.ocrLetters(page.text);
+            if (page.confidence < 45 || letters < 12) {
+              warnings.push(`Page ${page.pageNumber} OCR confidence ${Math.round(page.confidence)} was too low to use.`);
+              continue;
+            }
+            pages.push({ pageNumber: page.pageNumber, text: page.text, extractionMethod: "ocr", ocrConfidence: page.confidence });
+            if (page.confidence < 60) warnings.push(`Page ${page.pageNumber} OCR confidence ${Math.round(page.confidence)} is low.`);
+            if (page.tableStatus === "TABLE_EXTRACTION_UNCERTAIN") warnings.push(`Page ${page.pageNumber} TABLE_EXTRACTION_UNCERTAIN`);
+            if (page.tableStatus === "OK") {
+              tables.push(...page.tables.map((table, index) => ({
+                pageNumber: page.pageNumber,
+                tableTitle: `OCR table ${index + 1}`,
+                headers: table.headers,
+                row: table.row,
+              })));
+            }
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warnings.push(`OCR failed: ${message}`);
+          if (!pages.length) throw new Error(`PDF_PARSE_FAILED: ${message}`);
         }
-        tables.push(...this.tables(lines, pageNumber));
+      }
+      pages.sort((a, b) => a.pageNumber - b.pageNumber);
+      const chunks: TextChunk[] = [];
+      for (const page of pages) {
+        chunks.push(...this.chunker.chunkText(`${title}\nPage ${page.pageNumber}\n\n${page.text}`, 2_400, 320, {
+          contentKind: "pdf_prose", documentTitle: title, pageNumber: page.pageNumber,
+        }));
       }
       for (const table of tables) {
         const values = Object.entries(table.row).map(([header, value]) => `${header}: ${value}`);
@@ -55,16 +106,20 @@ export class PdfExtractor {
           tableTitle: table.tableTitle, tableHeaders: table.headers, tableRow: table.row,
         } });
       }
-      if (!pages.length) throw new Error("PDF_PARSE_FAILED: no extractable text; OCR fallback is not configured");
+      if (!pages.length) throw new Error(`PDF_PARSE_FAILED: no extractable text after OCR. ${warnings.join(" ")}`.trim());
       return { title, author: typeof info.Author === "string" ? info.Author : undefined,
         subject: typeof info.Subject === "string" ? info.Subject : undefined, pageCount: pdf.numPages,
-        pages, tables, chunks: chunks.map((chunk, index) => ({ ...chunk, chunkIndex: index, metadata: { ...chunk.metadata, chunkIndex: index } })) };
+        pages, tables, warnings, chunks: chunks.map((chunk, index) => ({ ...chunk, chunkIndex: index, metadata: { ...chunk.metadata, chunkIndex: index } })) };
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("PDF_PARSE_FAILED")) throw error;
       throw new Error(`PDF_PARSE_FAILED: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       await loading.destroy().catch(() => undefined);
     }
+  }
+
+  private ocrLetters(text: string): number {
+    return text.match(/\p{L}/gu)?.length ?? 0;
   }
 
   private lines(items: PositionedItem[]): PositionedItem[][] {

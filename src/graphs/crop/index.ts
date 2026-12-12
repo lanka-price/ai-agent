@@ -264,7 +264,7 @@ export class CropInvestigationGraphRunner {
       if (weather.status === "OK" && weather.current) state.evidence.push({
         id: `weather_${caseState.sessionId}`, type: "weather", claimText: weather.summary,
         relevance: 0.6, authority: 0.8, freshness: 1, retrievedAt: new Date(),
-        metadata: { provider: weather.current.provider, observedAt: weather.current.observedAt, supportingContextOnly: true },
+        metadata: { provider: weather.current.source ?? weather.current.provider, observedAt: weather.current.observedAt, supportingContextOnly: true },
       });
     }
     // Present only the working differential (deduped, category-diverse shortlist — see

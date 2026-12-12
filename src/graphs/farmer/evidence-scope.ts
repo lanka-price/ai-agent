@@ -25,6 +25,8 @@ export interface EvidenceUnit {
   geographicScope: string[];
   authorityDomains: string[];
   source?: string;
+  extractionMethod?: "text" | "ocr";
+  ocrConfidence?: number;
 }
 
 const ZONE_ASSIGNMENT = /(?:is|sits|lies|falls|located|belongs)\s+(?:in|within|to)\s+(?:the\s+)?(?:up[- ]country|wet zone|dry zone|intermediate zone|agro[- ]ecological|zone\s+[a-z0-9]+)/i;
@@ -165,6 +167,8 @@ export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
       const page = asRecord(item);
       const text = String(page?.text ?? "");
       const pageNumber = Number(page?.pageNumber ?? index + 1);
+      const method = page?.extractionMethod === "ocr" ? "ocr" as const : page?.extractionMethod === "text" ? "text" as const : undefined;
+      const confidence = typeof page?.ocrConfidence === "number" ? page.ocrConfidence : undefined;
       return {
         id: `${record.id}:p${pageNumber}`,
         tool: record.name,
@@ -174,6 +178,8 @@ export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
         geographicScope: [],
         authorityDomains: ["retrieved_document"],
         source: typeof data.title === "string" ? `${data.title} p.${pageNumber}` : undefined,
+        ...(method ? { extractionMethod: method } : {}),
+        ...(confidence !== undefined ? { ocrConfidence: confidence } : {}),
       };
     }).filter((unit) => unit.text.length > 0);
   }
@@ -242,7 +248,12 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
       pageCount: data.pageCount,
       pages: data.pages.slice(0, 2).map((item) => {
         const page = asRecord(item);
-        return { pageNumber: page?.pageNumber, text: semanticSummary(String(page?.text ?? "")) };
+        return {
+          pageNumber: page?.pageNumber,
+          text: semanticSummary(String(page?.text ?? "")),
+          extractionMethod: page?.extractionMethod,
+          ...(typeof page?.ocrConfidence === "number" ? { ocrConfidence: page.ocrConfidence } : {}),
+        };
       }),
       tables: Array.isArray(data.tables) ? data.tables.slice(0, 2) : [],
     };

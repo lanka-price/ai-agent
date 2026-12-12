@@ -194,10 +194,12 @@ export const productionTools: FarmerTools = {
             status: "OK",
             data: {
               location: result.current.location,
-              condition: result.current.condition,
-              temperatureC: result.current.temperatureC,
-              humidityPercent: result.current.humidityPercent,
-              precipitationMm: result.current.precipitationMm,
+              source: result.current.source,
+              observedAt: result.current.observedAt,
+              ...(result.current.condition ? { condition: result.current.condition } : {}),
+              ...(result.current.temperatureC !== undefined ? { temperatureC: result.current.temperatureC } : {}),
+              ...(result.current.humidityPct !== undefined ? { humidityPct: result.current.humidityPct } : {}),
+              ...(result.current.rainfallMm !== undefined ? { rainfallMm: result.current.rainfallMm } : {}),
             },
             evidenceRefs: [`weather:${result.current.location}`],
             meta: { tool: name, latencyMs: 0 },
@@ -299,10 +301,23 @@ export const productionTools: FarmerTools = {
             return { status: "NO_DATA", warnings: ["That address did not return a PDF."], nextActions: ["inspect_source for an HTML page"], meta: { tool: name, latencyMs: fetched.durationMs } };
           }
           const { PdfExtractor } = await import("../../ingestion/pdf/extractor.js");
-          const extracted = await new PdfExtractor().extract(fetched.body, fetched.finalUrl);
+          let extracted;
+          try {
+            extracted = await new PdfExtractor().extract(fetched.body, fetched.finalUrl, { language: ctx.language });
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("PDF_PARSE_FAILED")) {
+              return { status: "NO_DATA", warnings: [error.message], meta: { tool: name, latencyMs: fetched.durationMs } };
+            }
+            throw error;
+          }
           const query = String(args.query).toLowerCase();
           const pages = extracted.pages
-            .map((page) => ({ pageNumber: page.pageNumber, text: page.text.slice(0, 500) }))
+            .map((page) => ({
+              pageNumber: page.pageNumber,
+              text: page.text.slice(0, 500),
+              extractionMethod: page.extractionMethod,
+              ...(page.ocrConfidence !== undefined ? { ocrConfidence: page.ocrConfidence } : {}),
+            }))
             .filter((page) => page.text.toLowerCase().includes(query.slice(0, 24)) || extracted.pages.length <= 2)
             .slice(0, 3);
           const tables = extracted.tables.slice(0, 4).map((table) => ({
@@ -311,10 +326,11 @@ export const productionTools: FarmerTools = {
             headers: table.headers,
             row: table.row,
           }));
-          if (!pages.length && !tables.length) return { status: "NO_DATA", warnings: ["The PDF had no extractable text. OCR is not configured."], meta: { tool: name, latencyMs: fetched.durationMs } };
+          if (!pages.length && !tables.length) return { status: "NO_DATA", warnings: extracted.warnings.length ? extracted.warnings : ["The PDF had no usable text."], meta: { tool: name, latencyMs: fetched.durationMs } };
           return {
             status: "OK",
             data: { url: fetched.finalUrl, title: extracted.title, pageCount: extracted.pageCount, pages, tables },
+            warnings: extracted.warnings,
             evidenceRefs: pages.map((page) => `pdf:${extracted.title}:p${page.pageNumber}`),
             meta: { tool: name, latencyMs: fetched.durationMs },
           };
