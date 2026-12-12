@@ -147,4 +147,10 @@ Statuses:
 | Crop guidance and calendar return evidence blocks | IMPLEMENTED |
 | Regression tests A–E | TESTED |
 | Real model trace | TESTED |
-| Live HTTP after this commit is deployed | pending until the workflow restarts the service |
+| Live HTTP after deploy of `3b19a3f` | LIVE_VERIFIED |
+
+Live `POST /api/ai/query` on the VM after the restart at 2026-12-12 00:06:13 UTC:
+
+- Health HTTP 200, weather `unavailable`, model `deepseek-flash`.
+- "What is today's tomato price in Dambulla?" returned type `price`, Rs 615/kg, date 2026-12-10, HARTI, `CURRENT_VERIFIED`. No model.
+- "I live in Badulla. What vegetables should I grow?" with commodity 21 and market 1 in the body. `usedTools`: `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, `search_rag`, `discover_sources`, `get_agriculture_lesson_evidence`. The answer named Badulla district and Uva province, said the archive has no Badulla vegetable list, refused to turn the month into Maha or Yala, and did not quote Rs 615. Evidence id `geo:badulla` is on the response.
