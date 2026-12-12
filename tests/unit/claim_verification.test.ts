@@ -67,12 +67,10 @@ describe("Claim Verification & Causation vs Correlation Guard", () => {
     ];
 
     const res = verifier.verifyClaims(draft, evidences);
-    // Because there is only weather evidence and NO supply/market arrival evidence,
-    // the causal link MUST NOT be marked fully verified
-    expect(res.claims[0].status).toBe("PARTIAL");
+    expect(res.claims[0].status).toBe("UNSUPPORTED");
     expect(res.claims[0].causalLinkVerified).toBe(false);
     expect(res.claims[0].causalEvidenceClass).toBe("CORRELATION_ONLY");
-    expect(res.claims[0].reasoning).toContain("lacks verified supply-chain evidence");
+    expect(res.claims[0].reasoning).toContain("No single record");
   });
 
   it("fully supports causal claim when both weather and supply constriction are corroborated", () => {
@@ -100,7 +98,7 @@ describe("Claim Verification & Causation vs Correlation Guard", () => {
     const draft = [
       {
         id: "c_cause_verified",
-        claimText: "Heavy rainfall caused tomato supply arrivals to plummet and wholesale prices to rise.",
+        claimText: "Tomato arrivals at Dambulla dropped due to rain.",
         claimType: "causal_explanation",
       },
     ];
@@ -136,7 +134,7 @@ describe("Claim Verification & Causation vs Correlation Guard", () => {
       claimText: "Rainfall caused tomato prices to rise in Dambulla.",
       claimType: "causal_explanation",
     }], evidences);
-    expect(res.claims[0].status).toBe("PARTIAL");
+    expect(res.claims[0].status).toBe("UNSUPPORTED");
     expect(res.claims[0].causalLinkVerified).toBe(false);
     expect(res.claims[0].causalEvidenceClass).toBe("TEMPORAL_SUPPORT");
   });

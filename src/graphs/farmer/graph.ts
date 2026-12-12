@@ -4,12 +4,12 @@ import type { PublicTask } from "../../api/agent-progress.js";
 import type { Intent } from "../../schemas/intent.js";
 import { AnswerResponseSchema, ClarificationResponseSchema, QuestionResponseSchema } from "../../schemas/response.js";
 import { NO_VERIFIED_PRICE_MESSAGE } from "../../tools/price/index.js";
-import { toolByName, toolsFor } from "./catalog.js";
+import { groupsForQuestion, toolByName, toolsFor } from "./catalog.js";
 import { emitProgress, toolGoal } from "./progress.js";
 import { FARMER_SYSTEM_PROMPT, farmerUserMessage } from "./prompt.js";
 import { explicitPriceTarget } from "./references.js";
 import { isPriceFacts, priceClaim, priceResponse } from "./price-answer.js";
-import { compactToolContent } from "./evidence-scope.js";
+import { compactToolContent, contextBreakdown, foldOldToolMessages } from "./evidence-scope.js";
 import { budgetLimitation, groundAnswer } from "./verify.js";
 import {
   CAPABILITY_GROUPS,
@@ -20,6 +20,7 @@ import {
   type FarmerMessage,
   type FarmerOutput,
   type ToolExecutionRecord,
+  type ContextTurn,
 } from "./types.js";
 
 interface RunBag {
@@ -44,6 +45,7 @@ interface RunBag {
   toolTrace: string[];
   decideToolCounts: number[];
   usage: FarmerOutput["usage"];
+  turns: ContextTurn[];
 }
 
 const Channel = Annotation.Root({
@@ -86,6 +88,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     toolTrace: [],
     decideToolCounts: [],
     usage: { inputTokens: 0, outputTokens: 0, estimated: false },
+    turns: [],
   };
 
   const graph = new StateGraph(Channel)
@@ -96,6 +99,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           { role: "system", content: FARMER_SYSTEM_PROMPT },
           { role: "user", content: farmerUserMessage(input) },
         ],
+        capabilities: groupsForQuestion(input.message),
       };
       bag.tasks = emitProgress(input.runId, [], "agent.started", { requestId: bag.requestId });
       return { bag };
@@ -167,6 +171,8 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         return { bag };
       }
       const visible = toolsFor(bag.capabilities);
+      bag.messages = foldOldToolMessages(bag.messages);
+      const breakdown = contextBreakdown(bag.messages, visible);
       bag.decideToolCounts = [...bag.decideToolCounts, toolMessages(bag.messages)];
       bag.iteration += 1;
       let decision;
@@ -185,6 +191,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         outputTokens: bag.usage.outputTokens + outputTokens,
         estimated: bag.usage.estimated || decision.inputTokens === undefined,
       };
+      bag.turns = [...bag.turns, { operation: "decide", inputTokens: decision.inputTokens, outputTokens: decision.outputTokens, ...breakdown }];
       bag.messages = [...bag.messages, { role: "assistant", content: decision.text, toolCalls: decision.toolCalls }];
       bag.text = decision.text;
       bag.route = decision.toolCalls.length ? "tools" : "verify";
@@ -325,5 +332,6 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     toolTrace: bag.toolTrace,
     decideToolCounts: bag.decideToolCounts,
     usage: bag.usage,
+    turns: bag.turns,
   };
 }

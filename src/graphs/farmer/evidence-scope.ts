@@ -1,5 +1,6 @@
 import { GAZETTEER } from "./locations.js";
-import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
+import { schemaCharacters } from "./catalog.js";
+import type { ContextTurn, FarmerMessage, FarmerToolSpec, ToolEnvelope, ToolExecutionRecord } from "./types.js";
 
 /** What a single tool result is allowed to support. One record cannot lend its scope to another. */
 export type EvidenceDimension =
@@ -159,11 +160,43 @@ export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
   }
 
   if (Array.isArray(data.blocks)) return blockUnits(record, data.blocks);
+  if (Array.isArray(data.candidates)) {
+    return data.candidates.slice(0, 4).map((candidate, index) => {
+      const item = asRecord(candidate);
+      const title = String(item?.title ?? "");
+      return {
+        id: `${record.id}:cand:${index}`,
+        tool: record.name,
+        text: title,
+        entities: [],
+        dimensions: ["crop_suitability"] as EvidenceDimension[],
+        geographicScope: [],
+        authorityDomains: ["retrieved_document"],
+        source: typeof item?.url === "string" ? item.url : undefined,
+      };
+    }).filter((unit) => unit.text.length > 0);
+  }
   return [];
 }
 
 export function unitsFromRecords(records: ToolExecutionRecord[]): EvidenceUnit[] {
   return records.flatMap(unitsFromRecord);
+}
+
+/** Keep whole sentences, then stop. A single huge sentence is cut on a word boundary. */
+export function semanticSummary(text: string): string {
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  let summary = "";
+  for (const sentence of sentences) {
+    const next = summary ? `${summary} ${sentence}` : sentence;
+    if (next.length > 420 && summary) break;
+    summary = next;
+    if (summary.length >= 420) break;
+  }
+  if (summary.length <= 420) return summary;
+  const cut = summary.slice(0, 420);
+  const space = cut.lastIndexOf(" ");
+  return space > 240 ? cut.slice(0, space) : cut;
 }
 
 /** What the model sees on the next turn. Full blocks stay on the server record. */
@@ -182,7 +215,7 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
           source: row.source,
           scope: dimensionsForText(text),
           authorityDomains: authorityDomainsFor(typeof row.source === "string" ? row.source : undefined, typeof row.url === "string" ? row.url : undefined),
-          text: text.slice(0, 280),
+          text: semanticSummary(text),
         };
       }),
     };
@@ -201,4 +234,67 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
     evidenceRefs: envelope.evidenceRefs,
     meta: envelope.meta,
   });
+}
+
+export function foldToolContent(content: string): string {
+  if (content.length < 900) return content;
+  try {
+    const parsed = JSON.parse(content) as {
+      status?: string;
+      meta?: { tool?: string };
+      data?: {
+        blocks?: Array<{ text?: string; id?: string }>;
+        candidates?: Array<{ title?: string }>;
+        name?: string;
+        district?: string;
+        province?: string;
+        direction?: string;
+        note?: string;
+        location?: string;
+      };
+    };
+    const data = parsed.data ?? {};
+    const facts = (data.blocks ?? []).slice(0, 2).map((block) => ({ id: block.id, summary: semanticSummary(String(block.text ?? "")) }));
+    const titles = (data.candidates ?? []).slice(0, 3).map((candidate) => candidate.title).filter(Boolean);
+    return JSON.stringify({
+      status: parsed.status,
+      meta: parsed.meta,
+      data: {
+        name: data.name,
+        district: data.district,
+        province: data.province,
+        direction: data.direction,
+        note: data.note,
+        location: data.location,
+      },
+      facts,
+      titles,
+    });
+  } catch {
+    return content.slice(0, 900);
+  }
+}
+
+/** Older tool payloads become one-line facts. The latest round stays intact. */
+export function foldOldToolMessages(messages: FarmerMessage[]): FarmerMessage[] {
+  let lastAssistant = -1;
+  messages.forEach((message, index) => {
+    if (message.role === "assistant") lastAssistant = index;
+  });
+  return messages.map((message, index) => {
+    if (message.role !== "tool" || index > lastAssistant) return message;
+    return { ...message, content: foldToolContent(message.content) };
+  });
+}
+
+export function contextBreakdown(messages: FarmerMessage[], tools: FarmerToolSpec[]): Omit<ContextTurn, "operation" | "inputTokens" | "outputTokens"> {
+  const estimate = (chars: number) => Math.ceil(chars / 4);
+  const lengthOf = (role: FarmerMessage["role"]) => messages.filter((message) => message.role === role).reduce((sum, message) => sum + message.content.length, 0);
+  return {
+    systemTokens: estimate(lengthOf("system")),
+    toolSchemaTokens: estimate(schemaCharacters(tools)),
+    historyTokens: estimate(lengthOf("user") + lengthOf("assistant")),
+    toolResultTokens: estimate(lengthOf("tool")),
+    estimated: true,
+  };
 }

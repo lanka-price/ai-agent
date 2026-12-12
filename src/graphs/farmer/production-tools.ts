@@ -12,6 +12,19 @@ import { htmlToBlocks, selectBlocks } from "./evidence-ir.js";
 import { resolvePlace } from "./locations.js";
 import type { FarmerTools, ToolContext, ToolEnvelope } from "./types.js";
 
+const archiveCache = new Map<string, { at: number; envelope: ToolEnvelope }>();
+const ARCHIVE_TTL_MS = 10 * 60 * 1000;
+
+function readArchiveCache(key: string): ToolEnvelope | undefined {
+  const row = archiveCache.get(key);
+  if (!row) return undefined;
+  if (Date.now() - row.at > ARCHIVE_TTL_MS) {
+    archiveCache.delete(key);
+    return undefined;
+  }
+  return row.envelope;
+}
+
 function fail(tool: string, error: unknown): ToolEnvelope {
   if (error instanceof ApplicationError && error.code === "AMBIGUOUS_ENTITY") {
     const candidates = (error.details?.candidates as Array<{ id: number; name: string }> | undefined) ?? [];
@@ -217,9 +230,12 @@ export const productionTools: FarmerTools = {
         case "get_crop_guidance":
         case "get_crop_calendar": {
           const query = String(args.query ?? args.topic ?? "");
+          const cacheKey = `${name}:${query}`;
+          const cached = readArchiveCache(cacheKey);
+          if (cached) return cached;
           const hits = await rag.search({ query, topK: 4 });
           if (!hits.length) return { status: "NO_DATA", warnings: ["Nothing in the ingested bulletins matched."], nextActions: ["discover_sources"], meta: { tool: name, latencyMs: 0 } };
-          return {
+          const envelope: ToolEnvelope = {
             status: "OK",
             data: {
               note: "Evidence blocks only. These are not a crop recommendation.",
@@ -228,6 +244,8 @@ export const productionTools: FarmerTools = {
             evidenceRefs: hits.map((hit) => hit.evidenceId),
             meta: { tool: name, latencyMs: 0 },
           };
+          archiveCache.set(cacheKey, { at: Date.now(), envelope });
+          return envelope;
         }
         case "discover_sources": {
           const query = String(args.query);

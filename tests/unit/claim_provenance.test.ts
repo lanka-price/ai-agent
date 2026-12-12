@@ -164,7 +164,7 @@ describe("claim provenance", () => {
     expect(compact).toContain("crop_suitability");
     expect(compact).toContain("cultivation");
     const parsed = JSON.parse(compact) as { data: { blocks: Array<{ text: string }> } };
-    expect(parsed.data.blocks[0].text.length).toBeLessThanOrEqual(280);
+    expect(parsed.data.blocks[0].text.length).toBeLessThanOrEqual(420);
     const grounded = groundAnswer("Badulla is in Uva Province.", [location], "en");
     expect(grounded.text).toContain("Uva");
   });

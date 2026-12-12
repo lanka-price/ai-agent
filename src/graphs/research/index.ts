@@ -550,7 +550,7 @@ export class ResearchGraphRunner {
     }
 
     const keyFindings = verified.claims
-      .filter((c) => c.status === "SUPPORTED" || c.status === "PARTIAL")
+      .filter((c) => c.status === "SUPPORTED")
       .map((c) => c.claimText);
 
     if (conflictNotes.length > 0) {

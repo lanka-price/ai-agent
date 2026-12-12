@@ -139,7 +139,7 @@ The model also described Badulla as up-country. That sentence joined the locatio
 
 ## Relationship checks
 
-A relationship stays in the answer only when one tool result states both sides and its scope allows that kind of statement. Location evidence supports district and province. It does not support an agro-ecological zone. A crop page that names a zone does not place the farmer's town in that zone. The same rule covers "rain caused the price", a disease conclusion from separate symptoms, and a bare spray instruction.
+A relationship stays in the answer only when one tool result states both sides and its scope allows that kind of statement. The draft is split into clauses first, so a sentence that joins a true province fact to an unsupported zone does not survive as a whole. Location evidence supports district and province. It does not support an agro-ecological zone. A crop page that names a zone does not place the farmer's town in that zone. The same rule covers "rain caused the price", a disease conclusion from separate symptoms, and a bare spray instruction. Research and market graphs use the same decider. See `docs/atomic-claim-verification.md` and `docs/agent-token-efficiency.md`.
 
 Statuses for this check:
 
@@ -150,6 +150,8 @@ Statuses for this check:
 | Provenance regression tests | TESTED |
 | Real model trace | TESTED |
 | Live Badulla query after deploy of `acf1a5f` | LIVE_VERIFIED |
+
+Atomic claims and the narrower tool schemas are covered by `tests/unit/atomic_claims.test.ts`. A local DeepSeek probe of the Badulla question used 10,439 input tokens across four calls, against 18,730 before, and the answer stated Badulla District and Uva Province without assigning an agro-ecological zone.
 
 Live `POST /api/ai/query` after the restart at 2026-12-12 00:17:10 UTC:
 

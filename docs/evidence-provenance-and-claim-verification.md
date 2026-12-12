@@ -8,7 +8,7 @@ The failure this closes: `resolve_location` said Badulla is in Uva Province, and
 
 `groundAnswer` flattened every tool result into one string. A sentence survived when its words appeared somewhere in that string. "Badulla" was in the location record. "up-country wet zone" was in the tomato page. Topic overlap was treated as support.
 
-The older `ClaimVerificationEngine` in `src/claims/verifier.ts` does the same kind of token overlap for the legacy research graph. The farmer path does not call it. The farmer check is `reviewSentence` in `src/graphs/farmer/entailment.ts`.
+The farmer check and the research check are the same function. `ClaimVerificationEngine.verifyClaims` calls `decideClaim` in `src/claims/atomic.ts`. It does not score token overlap. See `docs/atomic-claim-verification.md`.
 
 ## Evidence scope
 
@@ -62,7 +62,7 @@ There is no `resolve_agro_ecological_context` tool. Inventing Badulla's zone in 
 
 ## Token use
 
-The model’s next turn receives `compactToolContent`. Block text is cut to 280 characters and tagged with `scope` and `authorityDomains`. The server keeps the full tool result for the checker. A unit test compares a long block with that compact form and expects the compact form to be shorter.
+The model’s next turn receives `compactToolContent`. Block text is a sentence-bounded summary, stopped near 420 characters on a word boundary, and tagged with `scope` and `authorityDomains`. The server keeps the full tool result for the checker. Older tool messages are folded again before the next decision. See `docs/agent-token-efficiency.md`.
 
 ## Progress
 
@@ -74,6 +74,4 @@ When the draft contains a zone, cause, diagnosis, or treatment instruction, the 
 
 ## Remaining limits
 
-The checker is deterministic. It looks for relationship wording, place names from the gazetteer, and both sides inside one unit. A fused claim written without those patterns can still pass. Conditional sentences are kept even when they mention the zone.
-
-The legacy overlap verifier is still in the research graph. The farmer query path does not use it.
+Drafts are split into clauses and each clause is checked against one unit. A fused sentence no longer passes just because its words are scattered across records. A paraphrase that uses different content words than the record is rejected. Conditional sentences are kept. Details are in `docs/atomic-claim-verification.md`.

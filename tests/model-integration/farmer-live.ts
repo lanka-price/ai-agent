@@ -30,8 +30,10 @@ async function ask(label: string, provider: LangChainStructuredModelProvider, me
     tools: output.toolTrace,
     sawToolResultsBeforeDecide: output.decideToolCounts,
     tokens: output.usage,
+    turns: output.turns,
     responseType: output.response.type,
-    content: String(content).slice(0, 700),
+    content: String(content).slice(0, 2000),
+    limitations: output.response.type === "answer" || output.response.type === "price" ? output.response.limitations : undefined,
   }, null, 2));
 }
 

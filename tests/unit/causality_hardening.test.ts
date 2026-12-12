@@ -39,10 +39,9 @@ describe("Claim Causality Hardening & Verification Guard", () => {
     expect(result.claims.length).toBe(1);
     const verifiedClaim = result.claims[0];
 
-    // INVARIANT: Must NOT be fully SUPPORTED without explicit supply disruption link
-    expect(verifiedClaim.status).toBe("PARTIAL");
-    expect(verifiedClaim.verificationNotes).toContain("Correlation observed between weather and price");
-    expect(verifiedClaim.verificationNotes).toContain("possible contributor");
+    expect(verifiedClaim.status).toBe("UNSUPPORTED");
+    expect(verifiedClaim.causalLinkVerified).toBe(false);
+    expect(verifiedClaim.verificationNotes).toContain("No single record");
   });
 
   it("Scenario B: Rain + explicit supply/transport disruption IS marked SUPPORTED", () => {
@@ -68,7 +67,7 @@ describe("Claim Causality Hardening & Verification Guard", () => {
       {
         id: "ev_supply",
         type: "rag",
-        claimText: "HARTI report confirms supply arrivals in Dambulla dedicated economic centre plunged by 42% due to road flooding and harvest damage.",
+        claimText: "HARTI report confirms tomato prices rose due to reduced supply arrivals from heavy rain.",
         relevance: 1.0,
         authority: 0.98,
         freshness: 1.0,
@@ -79,7 +78,7 @@ describe("Claim Causality Hardening & Verification Guard", () => {
     const claims = [
       {
         id: "claim_causal_supply",
-        claimText: "Tomato prices rose due to reduced supply arrivals from heavy monsoonal rain disruption.",
+        claimText: "Tomato prices rose due to reduced supply arrivals from heavy rain.",
         claimType: "causal_factor" as const,
       },
     ];

@@ -1,7 +1,7 @@
 import type { Claim } from "../../schemas/claim.js";
 import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
-import { applyRelationChecks } from "./entailment.js";
 import { unitsFromRecords } from "./evidence-scope.js";
+import { verifyAtomicClaims } from "../../claims/atomic.js";
 import { isPriceFacts, officialPriceSentence, priceClaim, type PriceFacts } from "./price-answer.js";
 
 const DOSE = /\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\s*\/\s*(?:l|ha|acre|plant)/i;
@@ -125,16 +125,21 @@ export function groundAnswer(
       limitations.push(note(language, missingCrop ? "crop" : "rain"));
       continue;
     }
-    const relation = applyRelationChecks(sentence, units, kept.length);
-    if (relation.review?.supportStatus === "UNSUPPORTED") {
-      limitations.push(note(language, "relation"));
-      continue;
-    }
     kept.push(sentence);
   }
 
+  const atomic = verifyAtomicClaims(kept.join(" "), units);
+  if (atomic.dropped) limitations.push(note(language, "relation"));
   const official = latestOfficialPrice(records);
-  let text = kept.join(" ").trim();
+  let text = atomic.text.trim();
+  const located = records.find((record) => record.name === "resolve_location" && record.envelope.status === "OK");
+  const locatedData = located && located.envelope.data && typeof located.envelope.data === "object" ? located.envelope.data as Record<string, unknown> : undefined;
+  const province = typeof locatedData?.province === "string" ? locatedData.province : "";
+  const district = typeof locatedData?.district === "string" ? locatedData.district : "";
+  const place = typeof locatedData?.name === "string" ? locatedData.name : "";
+  if (place && province && !text.toLowerCase().includes(province.toLowerCase())) {
+    text = `${place} is in ${district} District, ${province} Province. ${text}`.trim();
+  }
   if (!text && official) text = officialPriceSentence(official, language);
   const weatherMissing = records.some((record) => record.name === "get_weather_data" && record.envelope.status === "UNAVAILABLE");
   if (weatherMissing && !/unavailable|නොමැත|கிடைக்கவில்லை/i.test(text)) {

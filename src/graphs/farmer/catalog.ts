@@ -1,20 +1,20 @@
 import { z } from "zod";
 import type { CapabilityGroup, FarmerToolSpec } from "./types.js";
 
-const commodity = z.string().min(2).describe("Crop the farmer asked about. Use the open card only when screenContextApplies is true.");
-const market = z.string().min(2).describe("Market the farmer named, or the open card market when screenContextApplies is true.");
+const commodity = z.string().min(2).describe("Crop name. Use the open card only when screenContextApplies is true.");
+const market = z.string().min(2).describe("Market name. Use the open card only when screenContextApplies is true.");
 
 export const toolCatalog: FarmerToolSpec[] = [
   {
     name: "get_current_price",
     group: "MARKET",
-    description: "Official observed wholesale price for one crop at one market. Use when the answer needs a rupee figure. Never estimate a price. Returned money is true only for the commodity, market, and date in the result. If the crop or market is ambiguous, the result says so.",
+    description: "Observed wholesale price for one crop at one market. Use for a rupee figure. Never estimate.",
     schema: z.object({ commodity, market: market.optional() }),
   },
   {
     name: "get_price_history",
     group: "MARKET",
-    description: "Observed price series. Use to see whether a price rose or fell. The direction and percentages in the result are calculated from recorded rows. Do not use this for planting advice.",
+    description: "Observed price series for one crop. Direction and percentages come from recorded rows.",
     schema: z.object({ commodity, market: market.optional(), days: z.number().int().min(7).max(365).default(30) }),
   },
   {
@@ -124,4 +124,15 @@ export function schemaCharacters(tools: FarmerToolSpec[]): number {
 
 export function toolByName(name: string): FarmerToolSpec | undefined {
   return toolCatalog.find((tool) => tool.name === name);
+}
+
+/** Which tool schemas are visible. This does not choose the order of calls. */
+export function groupsForQuestion(message: string): CapabilityGroup[] {
+  const q = message.toLowerCase();
+  const groups = new Set<CapabilityGroup>(["RESEARCH"]);
+  if (/price|cost|\brs\b|rupee|expensive|cheap|\bhigh\b|rise|rose|fell|මිල|விலை|කීයද/.test(q)) groups.add("MARKET");
+  if (/rain|weather|වැස්|කාලගුණ|மழை|வானிலை|grow|plant|harvest|cultiv|vegetable|වව|වගා/.test(q)) groups.add("WEATHER");
+  if (/leaf|curl|pest|disease|insect|spray|symptom|whitefly|රෝග|කොළ|நோய்|பூச்சி/.test(q)) groups.add("CROP");
+  if (/teach|learn|how do i|how to|පාඩම|கற்று|cultiv/.test(q)) groups.add("LEARNING");
+  return [...groups];
 }

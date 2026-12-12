@@ -71,6 +71,17 @@ export interface TokenUsage {
   estimated: boolean;
 }
 
+export interface ContextTurn {
+  operation: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  systemTokens: number;
+  toolSchemaTokens: number;
+  historyTokens: number;
+  toolResultTokens: number;
+  estimated: boolean;
+}
+
 export interface FarmerOutput {
   requestId: string;
   sessionId?: string;
@@ -84,6 +95,8 @@ export interface FarmerOutput {
   /** How many tool results the model could see at each decision. Proves later calls follow earlier results. */
   decideToolCounts: number[];
   usage: TokenUsage;
+  /** Per model call. Token parts are character estimates. Provider totals are exact when the API sends them. */
+  turns?: ContextTurn[];
 }
 
 export interface ModelDecision {
