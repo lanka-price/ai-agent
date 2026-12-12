@@ -86,9 +86,11 @@ Measured on DeepSeek `deepseek-flash`. Character splits are estimates. Provider 
 | Badulla before compaction | 18,730 | 441 | 4 |
 | Badulla after schema filter, live 2026-12-12 00:43 UTC | 11,358 | 458 | 4 |
 | Badulla after shorter blocks, live 2026-12-12 00:57 UTC | 10,741 | 452 | 4 |
-| Exact tomato price | 0 | 0 | 0 |
+| Badulla agent loop after this cleanup, live 2026-12-12 01:27 UTC | 7,400 | 384 | 4 |
+| Same Badulla answer, same-record semantic checks | 1,044 | 72 | 4 checks, 1 cache hit |
+| Exact tomato price, same deploy | 0 | 0 | 0 |
 
-The first model call is about 1,500 tokens of prompt plus the research and weather schemas. Later calls resend the conversation, so five tool calls still land near 10,700 input tokens. That is below 18,730. It is above the 8,000 target, because the model still chooses several archive and discovery calls and each call resends the thread. Cutting the thread further would hide the latest evidence from the model.
+The agent loop for that Badulla question used 7,400 input tokens. The semantic checks are extra and logged separately, so the total input is 8,444. The answer named Badulla District and Uva Province, did not assign a zone, did not quote the tomato price, and did not list a Maha or Yala crop set. Tools were `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, and `discover_sources`.
 
 Gemini free-tier quota stays exhausted. A probe on 2026-12-12 returned HTTP 429 `RESOURCE_EXHAUSTED` and was not retried. The process does not switch providers. `maxRetries` is 0. Production remains `MODEL_PROVIDER=deepseek`.
 
