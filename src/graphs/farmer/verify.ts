@@ -6,6 +6,8 @@ const DOSE = /\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\s*\/\s*(?:l|ha|acre|plant)/i;
 const RAIN = /\d+(?:\.\d+)?\s*mm\b/i;
 const RUPEE = /(?:Rs\.?|රු\.?|ரூ\.?)\s*(\d[\d,]*(?:\.\d+)?)/gi;
 const ISO_DATE = /\d{4}-\d{2}-\d{2}/g;
+const ADVICE = /grow|plant|suited|recommend|harvest|maha|yala|මහ|යල/i;
+const CROP_WORD = /beans|carrot|cabbage|leeks|potato|beet|chilli|chili|tomato|brinjal|onion|pumpkin|capsicum/i;
 
 function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
@@ -52,25 +54,28 @@ function latestOfficialPrice(records: ToolExecutionRecord[]): PriceFacts | undef
   return undefined;
 }
 
-function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget"): string {
+function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop"): string {
   const copy = {
     en: {
       price: "A rupee figure was removed because it was not in the official price record.",
       dose: "A chemical dose was removed because no official source returned that instruction.",
       rain: "A rainfall figure was removed because no weather observation returned it.",
       budget: "The assistant stopped because it reached its step limit. What follows uses only the records already retrieved.",
+      crop: "A crop suggestion was removed because that crop was not in the retrieved records.",
     },
     si: {
       price: "නිල මිල වාර්තාවේ නැති රුපියල් අගයක් ඉවත් කළා.",
       dose: "නිල මූලාශ්‍රයක් නැති ඖෂධ මාත්‍රාවක් ඉවත් කළා.",
       rain: "කාලගුණ නිරීක්ෂණයක නැති වර්ෂාපතන අගයක් ඉවත් කළා.",
       budget: "පියවර සීමාව නිසා නැවතුණා. දැනට ලැබුණු වාර්තා පමණයි.",
+      crop: "ලැබුණු වාර්තාවල නැති බෝග යෝජනාවක් ඉවත් කළා.",
     },
     ta: {
       price: "அதிகாரப்பூர்வ பதிவில் இல்லாத ரூபாய் தொகை நீக்கப்பட்டது.",
       dose: "அதிகாரப்பூர்வ ஆதாரம் இல்லாத மருந்தளவு நீக்கப்பட்டது.",
       rain: "வானிலை பதிவில் இல்லாத மழை அளவு நீக்கப்பட்டது.",
       budget: "படி வரம்பை அடைந்ததால் நிறுத்தப்பட்டது. ஏற்கெனவே பெற்ற பதிவுகள் மட்டும்.",
+      crop: "பெற்ற பதிவுகளில் இல்லாத பயிர் பரிந்துரை நீக்கப்பட்டது.",
     },
   } as const;
   return copy[language][kind];
@@ -94,6 +99,9 @@ export function groundAnswer(
     const badRain = RAIN.test(sentence) && !weatherOk;
     const dates = sentence.match(ISO_DATE) ?? [];
     const badDate = dates.some((date) => !blob.includes(date));
+    const namedCrops = sentence.match(new RegExp(CROP_WORD, "gi")) ?? [];
+    const missingCrop = ADVICE.test(sentence) && namedCrops.some((crop) => !blob.toLowerCase().includes(crop.toLowerCase()));
+    const seasonAsWeather = !weatherOk && /\bmaha\b|\byala\b/i.test(sentence) && /rain|wet|monsoon|වැස්ස|மழை/i.test(sentence);
     if (badPrice) {
       limitations.push(note(language, "price"));
       continue;
@@ -107,12 +115,26 @@ export function groundAnswer(
       if (badDate) limitations.push(note(language, "price"));
       continue;
     }
+    if (missingCrop || seasonAsWeather) {
+      limitations.push(note(language, missingCrop ? "crop" : "rain"));
+      continue;
+    }
     kept.push(sentence);
   }
 
   const official = latestOfficialPrice(records);
   let text = kept.join(" ").trim();
   if (!text && official) text = officialPriceSentence(official, language);
+  const weatherMissing = records.some((record) => record.name === "get_weather_data" && record.envelope.status === "UNAVAILABLE");
+  if (weatherMissing && !/unavailable|නොමැත|கிடைக்கவில்லை/i.test(text)) {
+    const weatherNote = language === "si"
+      ? "කාලගුණ දත්ත නොමැත. අද වර්ෂාව මේ පිළිතුරට ඇතුළත් නැහැ."
+      : language === "ta"
+        ? "வானிலை தரவு கிடைக்கவில்லை. இன்றைய மழை இந்த பதிலில் இல்லை."
+        : "Weather data is unavailable, so this does not use today's rainfall.";
+    text = `${text} ${weatherNote}`.trim();
+    limitations.push(weatherNote);
+  }
   if (!text) {
     text = language === "si"
       ? "මේ ප්‍රශ්නයට තහවුරු වාර්තාවක් මෙතැනින් ලැබුණේ නැහැ."

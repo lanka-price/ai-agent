@@ -349,7 +349,7 @@ export class ResearchPlanner {
           });
         } else if (m.concept === "diagnostic_discriminator") {
           queries.push({
-            queryText: `site:doa.gov.lk ${crop} leaf curl virus thrips whitefly management`,
+            queryText: `site:doa.gov.lk ${crop} symptom identification official guidance`,
             language: "en",
             targetConcept: m.concept,
             iteration: 1,

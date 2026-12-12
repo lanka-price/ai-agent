@@ -53,6 +53,24 @@ export const toolCatalog: FarmerToolSpec[] = [
     schema: z.object({ location: z.string().min(2) }),
   },
   {
+    name: "resolve_location",
+    group: "RESEARCH",
+    description: "Look up a place the farmer named. Returns district, province, and a town centroid with a source. It does not say what to grow, and it does not assign a season. If NO_DATA, the place is not in the administrative list.",
+    schema: z.object({ query: z.string().min(2).max(120) }),
+  },
+  {
+    name: "get_crop_guidance",
+    group: "RESEARCH",
+    description: "Search the archive for crop suitability evidence. Returns source blocks, not a crop list. If NO_DATA, call discover_sources. Do not recommend a crop that is absent from the blocks.",
+    schema: z.object({ query: z.string().min(3).max(300) }),
+  },
+  {
+    name: "get_crop_calendar",
+    group: "RESEARCH",
+    description: "Search the archive for planting-calendar evidence. Returns source blocks. It does not convert the current month into Maha or Yala. If NO_DATA, call discover_sources.",
+    schema: z.object({ query: z.string().min(3).max(300) }),
+  },
+  {
     name: "search_rag",
     group: "RESEARCH",
     description: "Search ingested official bulletins. Use for causes, policy, and cultivation guidance already in the archive. If status is NO_DATA, choose discover_sources. Do not treat an empty archive as proof that nothing is known.",

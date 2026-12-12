@@ -16,7 +16,7 @@ async function ask(label: string, provider: LangChainStructuredModelProvider, me
   const started = Date.now();
   const output = await runFarmerAgent(
     { message, language: "en", screen: { commodityName: "Tomato", marketName: "Dambulla" } },
-    { chat, tools: productionTools, budgets: { ...DEFAULT_BUDGETS, maxIterations: 4, maxToolCalls: 4, maxWebSearches: 1, maxFetchedSources: 1 } }
+    { chat, tools: productionTools, budgets: { ...DEFAULT_BUDGETS, maxIterations: 5, maxToolCalls: 6, maxWebSearches: 1, maxFetchedSources: 1 } }
   );
   const content = output.response.type === "answer" || output.response.type === "price"
     ? ("content" in output.response ? output.response.content : "formattedSummary" in output.response ? output.response.formattedSummary : output.response.type)

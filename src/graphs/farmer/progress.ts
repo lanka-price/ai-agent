@@ -27,6 +27,12 @@ export function toolGoal(name: string, args: Record<string, unknown>): string {
       return `See which dates have records for ${commodity || "the crop"}`;
     case "get_weather_data":
       return `Check the weather record for ${typeof args.location === "string" ? args.location : "the place"}`;
+    case "resolve_location":
+      return `Check the location ${typeof args.query === "string" ? args.query : ""}`.trim();
+    case "get_crop_guidance":
+      return "Search official guidance";
+    case "get_crop_calendar":
+      return "Search planting calendar records";
     case "search_rag":
       return "Search official bulletins already on file";
     case "discover_sources":

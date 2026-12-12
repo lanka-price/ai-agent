@@ -11,7 +11,7 @@ Before this change the ask path did four scripted things:
 3. The checklist was marked complete when one function returned, whether or not those steps had run.
 4. A harvest question was answered by `cultivationGuidance()`, a fixed paragraph, or by the price of the crop open on screen.
 
-`LessonGraphRunner` still returns a fixed chilli leaf-curl lesson. The farmer ask path does not call it.
+`LessonGraphRunner` no longer stores a chilli lesson. It tells the caller that no fixed lesson is kept. The farmer ask path does not call it. "Teach me carrot cultivation" is answered from retrieved evidence for that topic, or it says the archive had nothing.
 
 ## What is implemented
 
@@ -39,7 +39,9 @@ data, evidenceRefs, warnings, nextActions
 meta.tool, meta.latencyMs
 ```
 
-Tools the model can call: `get_current_price`, `get_price_history`, `compare_markets`, `compare_periods`, `get_market_statistics`, `get_data_coverage`, `get_weather_data`, `search_rag`, `discover_sources`, `inspect_source`, `investigate_crop_problem`, `get_agriculture_lesson_evidence`.
+Tools the model can call: `get_current_price`, `get_price_history`, `compare_markets`, `compare_periods`, `get_market_statistics`, `get_data_coverage`, `get_weather_data`, `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, `search_rag`, `discover_sources`, `inspect_source`, `investigate_crop_problem`, `get_agriculture_lesson_evidence`.
+
+`resolve_location` returns a district, province, and town centroid from `src/graphs/farmer/locations.ts`, with the Survey Department named as the source. The record does not name a crop or a season. `get_crop_guidance` and `get_crop_calendar` search the same archive as `search_rag` and return evidence blocks. They do not convert the month into Maha or Yala, and they do not return a crop list.
 
 `discover_sources` returns titles, urls, and scores. `inspect_source` fetches one url and returns ranked blocks. Raw HTML is not sent to the model. There is no SQL tool and no ingestion tool.
 
@@ -54,7 +56,7 @@ The open card is sent as "what the farmer was looking at". `screenContextApplies
 
 ## Price, weather, and doses
 
-Rupee amounts in a model answer must appear in a price-tool result. A date must appear in a tool result. A rainfall millimetre value requires a weather result with status `OK`. A dose such as `2 ml/L` must appear in retrieved evidence. Otherwise that sentence is removed. If a price sentence is removed and `get_current_price` returned a row, the reply uses the sentence built from that row.
+Rupee amounts in a model answer must appear in a price-tool result. A date must appear in a tool result. A rainfall millimetre value requires a weather result with status `OK`. A dose such as `2 ml/L` must appear in retrieved evidence. A sentence that recommends a crop is kept only when that crop name appears in a tool result. A sentence that treats Maha or Yala as today's rain is removed when weather is not `OK`. If weather returned `UNAVAILABLE` and the draft never says so, the reply adds that weather is unavailable. Otherwise that sentence is removed. If a price sentence is removed and `get_current_price` returned a row, the reply uses the sentence built from that row.
 
 Weather with no provider returns `UNAVAILABLE`. The model is told not to invent rainfall. The live Badulla answer said the weather service was unavailable.
 
@@ -71,7 +73,7 @@ Measured on two fixtures (characters / 4):
 
 On the short page, selected JSON is smaller than the raw HTML and larger than the already-cleaned text, because the useful text is one paragraph and the JSON keys cost more than that paragraph. On the long page, sending the two matching blocks costs 77 tokens against 969 for the cleaned page. Selection is the saving. Cleaning alone is the saving against raw HTML. Both are measured; neither is claimed as always smaller.
 
-Tool-schema size, in characters: all 12 tools 2935, MARKET + RESEARCH only 2180. The catalog is small, so the live default sends every tool (`FARMER_CAPABILITY_FILTER` is off). Turning it on makes one extra model call whose only job is to pick groups. A unit test shows a tool outside the selected groups is rejected and the model sees that error.
+Tool-schema size, in characters, measured by the unit test on 12 Dec 2026: all 15 tools 3687, MARKET + RESEARCH only 2932. The catalog is small, so the live default sends every tool (`FARMER_CAPABILITY_FILTER` is off). Turning it on makes one extra model call whose only job is to pick groups. A unit test shows a tool outside the selected groups is rejected and the model sees that error.
 
 ## SSE
 
@@ -110,5 +112,39 @@ GitHub Actions `.github/workflows/deploy.yml` builds on the runner and restarts 
 - Web discovery depends on the existing DuckDuckGo HTML search. A thin or empty result is reported as no source, not filled in.
 - The first model turn may call more than one tool before it has seen either result. Later turns see those results. The unit test forces the stricter one-tool-then-look sequence.
 - `GET /api/ai/session/:id` still reads the old in-memory state map. This path no longer writes that map.
-- The old root graph, `cultivation.ts`, and the chilli lesson remain in the tree for older tests. They are not what `/api/ai/query` runs.
-- Capability filtering is off by default because the measured schema saving is about 750 characters and the extra call spends a scarce model request.
+- The old keyword planner in `src/graphs/root/planner.ts` still classifies sentences for `RootGraphOrchestrator`. `POST /api/ai/query` does not construct that orchestrator. `cultivation.ts` has been deleted. The chilli lesson text has been removed from `src/graphs/lesson/index.ts`.
+- Capability filtering is off by default. The measured schema is 3687 characters for every tool and 2932 for MARKET + RESEARCH. The extra selector call spends a scarce model request.
+
+## Hardcoded answers removed
+
+`src/graphs/root/cultivation.ts` is deleted. Changing a place list can no longer change a crop recommendation, because that function is gone. `resolve_location` returns district, province, and a town centroid. `get_crop_guidance` and `get_crop_calendar` return archive blocks or `NO_DATA`.
+
+A sentence that names a crop as something to grow is dropped unless that crop appears in a tool result. Two runs with the same evidence and the same model script return the same text; the graph does not read the month. "Teach me carrot cultivation" is not routed to a stored chilli lesson. If `get_weather_data` is `UNAVAILABLE`, the reply says weather is unavailable, including when the draft claimed Maha rain.
+
+Real model probe on 12 Dec 2026, after the canned paragraph was removed. Gemini still returns "The language model quota is exhausted." DeepSeek `deepseek-flash` was called explicitly.
+
+Question: "I live in Badulla. What vegetables should I grow?" with a Tomato / Dambulla card open.
+
+| | |
+|---|---|
+| Tools | `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, `search_rag`, `discover_sources` |
+| Tool results visible at each decision | 0, then 2, then 4, then 5 |
+| Tokens | 20310 input, 522 output |
+| Latency | 7.2 seconds |
+| Answer | Named Badulla district and Uva province from the location tool. Said the archive does not support a crop list. Mentioned a Department of Agriculture tomato page that was actually retrieved, and said that page does not settle the field. Did not return beans, carrot, cabbage, leeks, potato, and beet. |
+
+The second decision ran after two tool results were visible, and the third decision ran after four. That is the model choosing the next tools from results, not a script written in advance.
+
+The model also described Badulla as up-country. The gazetteer does not contain that label. The retrieved tomato page uses the phrase "up-country wet zone". The connection is the model's, and the answer says the source does not settle the field.
+
+Statuses:
+
+| Item | Status |
+|---|---|
+| Canned cultivation paragraph removed | IMPLEMENTED |
+| Chilli lesson removed from the lesson runner | IMPLEMENTED |
+| Location gazetteer with provenance, no crop list | IMPLEMENTED |
+| Crop guidance and calendar return evidence blocks | IMPLEMENTED |
+| Regression tests A–E | TESTED |
+| Real model trace | TESTED |
+| Live HTTP after this commit is deployed | pending until the workflow restarts the service |

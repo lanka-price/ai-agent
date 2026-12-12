@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { schemaCharacters, toolCatalog, toolsFor } from "../../src/graphs/farmer/catalog.js";
 import { compareRepresentations } from "../../src/graphs/farmer/evidence-ir.js";
 import { runFarmerAgent } from "../../src/graphs/farmer/graph.js";
+import { resolvePlace } from "../../src/graphs/farmer/locations.js";
 import { isExplicitCurrentPrice } from "../../src/graphs/farmer/references.js";
 import type { FarmerTools, ModelDecision, ToolCallingChat, ToolEnvelope } from "../../src/graphs/farmer/types.js";
 
@@ -264,5 +265,142 @@ describe("farmer agent", () => {
     expect(graph.includes("cultivationGuidance")).toBe(false);
     expect(graph.includes("LessonGraphRunner")).toBe(false);
     expect(tools.includes("Chilli Leaf Curl")).toBe(false);
+    expect(existsSync(fileURLToPath(new URL("../../src/graphs/root/cultivation.ts", import.meta.url)))).toBe(false);
+    const lesson = readFileSync(fileURLToPath(new URL("../../src/graphs/lesson/index.ts", import.meta.url)), "utf8");
+    expect(lesson.includes("ChiLCV")).toBe(false);
+    expect(lesson.includes("Bemisia")).toBe(false);
+  });
+
+  it("does not answer Badulla from a local crop list", async () => {
+    const output = await runFarmerAgent(
+      { message: "I live in Badulla. What vegetables should I grow?", language: "en", screen: { commodityName: "Tomato", marketName: "Dambulla" } },
+      {
+        chat: chatOf(async ({ messages }) => {
+          const tools = messages.filter((message) => message.role === "tool");
+          if (tools.length === 0) return { text: "", toolCalls: [{ id: "loc", name: "resolve_location", args: { query: "Badulla" } }] };
+          const last = JSON.parse(tools[tools.length - 1].content) as ToolEnvelope;
+          if (last.meta.tool === "resolve_location") {
+            expect((last.data as { province: string }).province).toBe("Uva");
+            expect(JSON.stringify(last.data)).not.toMatch(/beans|carrot|cabbage|upcountry|maha/i);
+            return { text: "", toolCalls: [{ id: "g", name: "get_crop_guidance", args: { query: "vegetable cultivation suitability Badulla Uva" } }] };
+          }
+          return { text: "It is Maha. Grow beans, carrot, cabbage, leeks, potato and beet.", toolCalls: [] };
+        }),
+        tools: toolsOf(async (name, args) => {
+          if (name === "get_current_price") throw new Error("price tool must not run");
+          if (name === "resolve_location") {
+            const place = resolvePlace(String(args.query));
+            expect(place?.district).toBe("Badulla");
+            return ok(name, { name: place?.name, district: place?.district, province: place?.province, source: place?.source, note: "This locates the place. It does not say what to grow." }, ["geo:badulla"]);
+          }
+          if (name === "get_crop_guidance") return { status: "NO_DATA", warnings: ["Nothing in the ingested bulletins matched."], nextActions: ["discover_sources"], meta: { tool: name, latencyMs: 1 } };
+          throw new Error(name);
+        }),
+      }
+    );
+    expect(output.toolTrace).toEqual(["resolve_location", "get_crop_guidance"]);
+    expect(output.decideToolCounts).toEqual([0, 1, 2]);
+    if (output.response.type === "answer") {
+      expect(output.response.content).not.toContain("beans, carrot, cabbage");
+      expect(output.response.content).not.toContain("615");
+      expect(output.response.limitations.join(" ")).toMatch(/crop suggestion|බෝග|பயிர்/);
+    }
+  });
+
+  it("does not turn the open tomato card into a Badulla growing question", async () => {
+    const output = await runFarmerAgent(
+      { message: "What grows well in Badulla?", language: "en", screen: { commodityName: "Tomato", marketName: "Dambulla" } },
+      {
+        chat: chatOf(async ({ messages }) => {
+          const user = messages.find((message) => message.role === "user");
+          expect(user && user.role === "user" && user.content.includes("screenContextApplies: false")).toBe(true);
+          const tools = messages.filter((message) => message.role === "tool");
+          if (tools.length === 0) return { text: "", toolCalls: [{ id: "loc", name: "resolve_location", args: { query: "Badulla" } }] };
+          return { text: "The place is in Uva province. No crop guidance was retrieved.", toolCalls: [] };
+        }),
+        tools: toolsOf(async (name, args) => {
+          expect(name).toBe("resolve_location");
+          expect(args.query).toBe("Badulla");
+          expect(JSON.stringify(args)).not.toMatch(/Tomato|Dambulla/);
+          return ok(name, { name: "Badulla", district: "Badulla", province: "Uva" }, ["geo:badulla"]);
+        }),
+      }
+    );
+    expect(output.toolTrace).toEqual(["resolve_location"]);
+    if (output.response.type === "answer") {
+      expect(output.response.content).not.toContain("615");
+      expect(output.response.content).not.toContain("Tomato");
+    }
+  });
+
+  it("does not teach carrot with a chilli lesson", async () => {
+    const output = await runFarmerAgent(
+      { message: "Teach me carrot cultivation.", language: "en" },
+      {
+        chat: chatOf(async ({ messages }) => {
+          const tools = messages.filter((message) => message.role === "tool");
+          if (tools.length === 0) return { text: "", toolCalls: [{ id: "l", name: "get_agriculture_lesson_evidence", args: { topic: "carrot cultivation" } }] };
+          return { text: "The retrieved note says carrot needs well drained beds.", toolCalls: [] };
+        }),
+        tools: toolsOf(async (name, args) => {
+          expect(args.topic).toBe("carrot cultivation");
+          return ok(name, { blocks: [{ text: "Carrot needs well drained beds." }] }, ["ev_carrot"]);
+        }),
+      }
+    );
+    if (output.response.type === "answer") {
+      expect(output.response.content.toLowerCase()).toContain("carrot");
+      expect(output.response.content).not.toMatch(/Chilli Leaf Curl|ChiLCV|Bemisia/);
+    }
+  });
+
+  it("does not switch crops when only the month would have changed", async () => {
+    const badulla = resolvePlace("Badulla");
+    expect(badulla?.province).toBe("Uva");
+    expect(JSON.stringify(badulla)).not.toMatch(/beans|carrot|cabbage|maha|yala|upcountry/i);
+    const evidence = { blocks: [{ text: "The retrieved note lists carrot for cool conditions." }] };
+    async function ask() {
+      return runFarmerAgent(
+        { message: "What vegetables should I grow in Badulla now?", language: "en" },
+        {
+          chat: chatOf(async ({ messages }) => {
+            const tools = messages.filter((message) => message.role === "tool");
+            if (tools.length === 0) return { text: "", toolCalls: [{ id: "g", name: "get_crop_guidance", args: { query: "Badulla vegetable suitability" } }] };
+            return { text: "Grow carrot because the retrieved note lists carrot. It is Maha so also grow beans.", toolCalls: [] };
+          }),
+          tools: toolsOf(async (name) => ok(name, evidence, ["ev_carrot"])),
+        }
+      );
+    }
+    const december = await ask();
+    const june = await ask();
+    expect(december.response.type).toBe("answer");
+    expect(june.response.type).toBe("answer");
+    if (december.response.type === "answer" && june.response.type === "answer") {
+      expect(december.response.content).toBe(june.response.content);
+      expect(december.response.content.toLowerCase()).toContain("carrot");
+      expect(december.response.content.toLowerCase()).not.toContain("beans");
+      expect(december.response.content).not.toMatch(/\bMaha\b/);
+    }
+  });
+
+  it("says weather is unavailable instead of inventing seasonal rain", async () => {
+    const output = await runFarmerAgent(
+      { message: "Will it rain in Badulla this week, and what should I plant?", language: "en" },
+      {
+        chat: chatOf(async ({ messages }) => {
+          const tools = messages.filter((message) => message.role === "tool");
+          if (tools.length === 0) return { text: "", toolCalls: [{ id: "w", name: "get_weather_data", args: { location: "Badulla" } }] };
+          return { text: "It is Maha, so there will be rain. Grow beans.", toolCalls: [] };
+        }),
+        tools: toolsOf(async (name) => ({ status: "UNAVAILABLE", warnings: ["No verified weather provider is configured."], meta: { tool: name, latencyMs: 1 } })),
+      }
+    );
+    if (output.response.type === "answer") {
+      expect(output.response.content.toLowerCase()).toContain("unavailable");
+      expect(output.response.content).not.toMatch(/\bMaha\b/);
+      expect(output.response.content.toLowerCase()).not.toContain("beans");
+      expect(output.response.content).not.toMatch(/\d+\s*mm/);
+    }
   });
 });

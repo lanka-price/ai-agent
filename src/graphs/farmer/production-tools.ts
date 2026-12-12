@@ -9,6 +9,7 @@ import { classifySourceUrl } from "../../ingestion/source-policy.js";
 import { LankaPriceStateSchema } from "../../schemas/state.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, selectBlocks } from "./evidence-ir.js";
+import { resolvePlace } from "./locations.js";
 import type { FarmerTools, ToolContext, ToolEnvelope } from "./types.js";
 
 function fail(tool: string, error: unknown): ToolEnvelope {
@@ -189,14 +190,39 @@ export const productionTools: FarmerTools = {
             meta: { tool: name, latencyMs: 0 },
           };
         }
+        case "resolve_location": {
+          const place = resolvePlace(String(args.query ?? ""));
+          if (!place) {
+            return { status: "NO_DATA", warnings: ["That place is not in the administrative list."], nextActions: ["discover_sources"], meta: { tool: name, latencyMs: 0 } };
+          }
+          return {
+            status: "OK",
+            data: {
+              name: place.name,
+              district: place.district,
+              province: place.province,
+              latitude: place.latitude,
+              longitude: place.longitude,
+              source: place.source,
+              note: "This locates the place. It does not say what to grow.",
+            },
+            evidenceRefs: [`geo:${place.district.toLowerCase()}`],
+            meta: { tool: name, latencyMs: 0 },
+          };
+        }
         case "search_rag":
-        case "get_agriculture_lesson_evidence": {
+        case "get_agriculture_lesson_evidence":
+        case "get_crop_guidance":
+        case "get_crop_calendar": {
           const query = String(args.query ?? args.topic ?? "");
           const hits = await rag.search({ query, topK: 4 });
           if (!hits.length) return { status: "NO_DATA", warnings: ["Nothing in the ingested bulletins matched."], nextActions: ["discover_sources"], meta: { tool: name, latencyMs: 0 } };
           return {
             status: "OK",
-            data: { blocks: hits.slice(0, ctx.budgets.maxEvidenceBlocks).map((hit) => ({ id: hit.evidenceId, title: hit.title, source: hit.sourceOrganization, text: hit.text.slice(0, 500), url: hit.url })) },
+            data: {
+              note: "Evidence blocks only. These are not a crop recommendation.",
+              blocks: hits.slice(0, ctx.budgets.maxEvidenceBlocks).map((hit) => ({ id: hit.evidenceId, title: hit.title, source: hit.sourceOrganization, text: hit.text.slice(0, 500), url: hit.url })),
+            },
             evidenceRefs: hits.map((hit) => hit.evidenceId),
             meta: { tool: name, latencyMs: 0 },
           };

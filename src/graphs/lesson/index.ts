@@ -1,48 +1,26 @@
 import { LankaPriceState } from "../../schemas/state.js";
-import { LessonResponseSchema } from "../../schemas/response.js";
+import { AnswerResponseSchema } from "../../schemas/response.js";
 
+/**
+ * No stored lesson. Crop teaching has to come from retrieved evidence on the farmer path.
+ * This class remains so older imports do not crash; it does not name a crop or a disease.
+ */
 export class LessonGraphRunner {
-  public async run(state: LankaPriceState, stepIndex: number = 1): Promise<LankaPriceState> {
-    const topic = state.entities.crops[0] || "chilli_green";
-
-    let title = "Understanding Chilli Leaf Curl Complex (ChiLCV)";
-    let content =
-      "Chilli Leaf Curl Virus is transmitted solely by the adult whitefly (Bemisia tabaci). When the insect pierces leaf veins to suck sap, the virus enters the plant vascular system.";
-    let practicalCheck = "Turn over young tender leaves at the top of the canopy and look for tiny powdery white insects.";
-    let suggestedQuestions = [
-      "How do I check my field?",
-      "What should I do right now?",
-      "How to prevent it in the next cycle?",
-    ];
-
-    if (state.language === "si") {
-      title = "මිරිස් කොළ කොඩවීමේ රෝගය හඳුනාගනිමු";
-      content =
-        "මිරිස් කොළ කොඩවීමේ රෝගය බෝවන්නේ සුදු මැස්සන් (Bemisia tabaci) මගිනි. උන් යුෂ උරා බොන විට වෛරසය පැළෑටියට ඇතුළු වේ.";
-      practicalCheck = "අලුත් දළුවල යටි පැත්ත නිරීක්ෂණය කර ඉතා කුඩා සුදු පැහැති මැස්සන් සිටී දැයි බලන්න.";
-      suggestedQuestions = [
-        "මගේ වගාව පරීක්ෂා කරන්නේ කෙසේද?",
-        "දැන්ම ගත යුතු පියවර මොනවාද?",
-        "ඊළඟ කන්නයේදී මෙය වළක්වා ගන්නේ කෙසේද?",
-      ];
-    }
-
-    state.response = LessonResponseSchema.parse({
-      type: "lesson",
-      language: state.language,
-      topic,
-      stepIndex,
-      totalSteps: 4,
-      title,
+  public async run(state: LankaPriceState): Promise<LankaPriceState> {
+    const language = state.language === "si" || state.language === "ta" ? state.language : "en";
+    const content = language === "si"
+      ? "මේ මාර්ගයේ සුරකින ලද පාඩමක් නැහැ. උපදෙස් ලැබෙන්නේ මූලාශ්‍රයකින් පසුවයි."
+      : language === "ta"
+        ? "இந்த பாதையில் சேமித்த பாடம் இல்லை. வழிகாட்டுதல் ஒரு மூலத்திலிருந்து வர வேண்டும்."
+        : "No fixed lesson is stored on this path. Guidance has to come from a retrieved source.";
+    state.response = AnswerResponseSchema.parse({
+      type: "answer",
+      language,
       content,
-      practicalCheck,
-      suggestedQuestions,
-      actions: [
-        { id: "act_next_step", label: "Next Step: Field Verification", actionType: "learn" },
-        { id: "act_inspect", label: "Ask Diagnostic Followup", actionType: "ask_followup" },
-      ],
+      verifiedClaims: [],
+      sources: [],
+      actions: [],
     });
-
     return state;
   }
 }

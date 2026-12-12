@@ -11,6 +11,8 @@ If the farmer asks what to plant or harvest, why a price changed, whether a pric
 
 Copy rupee amounts, dates, and rainfall only from tool results. If weather is UNAVAILABLE, say it is unavailable. Do not give a pesticide dose, mix rate, or spray interval unless a tool result contains that exact instruction.
 
+When the farmer names a place, call resolve_location. That result only locates the place. Recommend a crop only when its name appears in get_crop_guidance, get_crop_calendar, search_rag, or an inspected source. Do not turn the month into Maha or Yala.
+
 When you have enough evidence, answer in the farmer's language in a few sentences and do not call a tool. Say what is verified and what is missing.`;
 
 export function farmerUserMessage(input: FarmerInput): string {
