@@ -151,7 +151,7 @@ Statuses for this check:
 | Real model trace | TESTED |
 | Live Badulla query after deploy of `acf1a5f` | LIVE_VERIFIED |
 
-Atomic claims and the narrower tool schemas are covered by `tests/unit/atomic_claims.test.ts`. A local DeepSeek probe of the Badulla question used 10,439 input tokens across four calls, against 18,730 before, and the answer stated Badulla District and Uva Province without assigning an agro-ecological zone.
+Atomic claims and the narrower tool schemas are covered by `tests/unit/atomic_claims.test.ts`. Live `POST /api/ai/query` after the restart at 2026-12-12 00:43:33 UTC (`5885195`): health HTTP 200, weather unavailable, model `deepseek-flash`. Tomato price was type `price`, Rs 615/kg, 2026-12-10, HARTI, 0 model tokens. The Badulla question with commodity 21 and market 1 used `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, `search_rag`, and `discover_sources`, 11,358 input tokens against 18,730 before. The answer stated Badulla District and Uva Province, did not assign an agro-ecological zone, and did not quote Rs 615.
 
 Live `POST /api/ai/query` after the restart at 2026-12-12 00:17:10 UTC:
 

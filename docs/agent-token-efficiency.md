@@ -46,16 +46,8 @@ These are planning figures from the split above, not pass/fail gates.
 | Small web follow-up | under 10,000 |
 | The previous Badulla trace | 18,730, the number this change is measured against |
 
-A live DeepSeek `deepseek-flash` probe on 12 Dec 2026, same Badulla question with the Tomato / Dambulla card, after the schema filter and folding:
+A local DeepSeek probe of the same question used 10,439 input tokens. The live VM request after deploy of `5885195`, restarted at 2026-12-12 00:43:33 UTC, used 11,358 input tokens and 458 output tokens. Tools were `resolve_location`, `get_crop_guidance`, `get_crop_calendar`, `search_rag`, and `discover_sources`. The answer was "Badulla is in Badulla District, Uva Province" and asked for a zone rather than assigning one. The limitation said a relationship was removed because no single record states it. It did not quote a tomato price. The same restart's tomato price request used 0 model tokens and returned Rs 615/kg on 2026-12-10 from HARTI.
 
-| | Before | After |
-|---|---:|---:|
-| Input tokens | 18,730 | 10,439 |
-| Output tokens | 441 | 459 |
-| Model calls | 4 | 4 |
-| Tools | location, guidance, calendar, rag, discover | location, guidance, calendar, discover, rag |
-| Answer | District and province, no invented zone | "Badulla is in Badulla District, Uva Province." No zone assignment. A fused relationship was removed. No rupee figure. |
-
-Turn 1 of that probe used 1,532 provider input tokens. The local estimate for that turn was 475 system + 432 description-schema + 49 history. The gap is the Zod JSON the provider counts, about 700 tokens for the RESEARCH and WEATHER tools, plus message framing. Gemini was not called again after the quota error.
+Turn 1 of the local probe used 1,532 provider input tokens. The local estimate for that turn was 475 system + 432 description-schema + 49 history. The gap is the Zod JSON the provider counts, about 700 tokens for the RESEARCH and WEATHER tools, plus message framing. Gemini returned quota exhausted and was not retried.
 
 The estimate columns on `output.turns` are character counts divided by 4. They are smaller than the provider total because they do not include the provider's schema wrapper. The provider total is the number to compare.
