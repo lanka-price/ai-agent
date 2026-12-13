@@ -24,7 +24,13 @@ export function usesAnswerScript(text: string, language: "en" | "si" | "ta"): bo
 }
 
 function clip(text: string): string {
-  const clean = stripUrls(text).replace(/\s+/g, " ").trim();
+  const clean = stripUrls(text)
+    .replace(/\b[\w.+-]+@[\w.-]+\.\w+\b/g, "")
+    .replace(/\bP\.?\s*O\.?\s*Box\b[^.]{0,60}/gi, "")
+    .replace(/\bAddress\s*:\s*/gi, "")
+    .replace(/\bE-?\s*Mail\s*:\s*/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
   return clean.length > 160 ? `${clean.slice(0, 157)}...` : clean;
 }
 
