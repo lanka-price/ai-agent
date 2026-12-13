@@ -109,15 +109,20 @@ function statisticsSentence(data: Record<string, unknown>, language: Language): 
   return `${commodity} at ${market} was ${money} on ${date} (${source} ${kind(data.priceType, language)}). Across ${count} earlier observations for that month, the median is ${typical} and this price is at percentile ${percentile}. It is ${label}.`;
 }
 
+function isGenericNoData(warning: string): boolean {
+  return /no verified price data available/i.test(warning) || /no verified price record/i.test(warning);
+}
+
 function missingSentence(record: ToolRecord, language: Language): string {
   const warning = record.envelope.warnings?.[0] ?? "";
   const unknown = /^Unknown market:\s*(.+)$/i.exec(warning);
   const commodity = text(record.args.commodity) ?? "that crop";
+  const market = text(record.args.market);
   if (unknown) {
-    const market = unknown[1];
-    if (language === "si") return `${market} යනු මිල වාර්තාවල ඇති වෙළඳපොළක් නොවේ. ${commodity} සඳහා එහි තහවුරු මිලක් නැත.`;
-    if (language === "ta") return `${market} விலை பதிவுகளில் உள்ள சந்தை அல்ல. ${commodity}க்கு அங்கு உறுதிப்படுத்தப்பட்ட விலை இல்லை.`;
-    return `${market} is not a market in the price records. There is no verified ${commodity} price there.`;
+    const named = unknown[1];
+    if (language === "si") return `${named} යනු මිල වාර්තාවල ඇති වෙළඳපොළක් නොවේ. ${commodity} සඳහා එහි තහවුරු මිලක් නැත.`;
+    if (language === "ta") return `${named} விலை பதிவுகளில் உள்ள சந்தை அல்ல. ${commodity}க்கு அங்கு உறுதிப்படுத்தப்பட்ட விலை இல்லை.`;
+    return `${named} is not a market in the price records. There is no verified ${commodity} price there.`;
   }
   const options = row(record.envelope.data).options;
   if (record.envelope.status === "AMBIGUOUS" && Array.isArray(options)) {
@@ -126,8 +131,23 @@ function missingSentence(record: ToolRecord, language: Language): string {
     if (language === "ta") return `அந்தப் பெயருக்கு பல பதிவுகள் உள்ளன: ${labels.join(", ")}. ஒன்றைச் சொல்லுங்கள்.`;
     return `That name matches more than one record: ${labels.join(", ")}. Tell me which one.`;
   }
-  if (language === "si") return warning || `${commodity} සඳහා තහවුරු මිල වාර්තාවක් නැත.`;
-  if (language === "ta") return warning || `${commodity}க்கு உறுதிப்படுத்தப்பட்ட விலைப் பதிவு இல்லை.`;
+  // Tool warnings stay English internally. The farmer-facing sentence must match the answer language.
+  if (language === "si") {
+    if (!warning || isGenericNoData(warning)) {
+      return market
+        ? `${market} හි ${commodity} සඳහා තහවුරු මිල වාර්තාවක් නැත.`
+        : `${commodity} සඳහා තහවුරු මිල වාර්තාවක් නැත.`;
+    }
+    return warning;
+  }
+  if (language === "ta") {
+    if (!warning || isGenericNoData(warning)) {
+      return market
+        ? `${market} சந்தையில் ${commodity}க்கு உறுதிப்படுத்தப்பட்ட விலைப் பதிவு இல்லை.`
+        : `${commodity}க்கு உறுதிப்படுத்தப்பட்ட விலைப் பதிவு இல்லை.`;
+    }
+    return warning;
+  }
   return warning || `No verified price record is available for ${commodity}.`;
 }
 

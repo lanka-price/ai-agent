@@ -37,4 +37,31 @@ describe("documents, images, and reports", () => {
     expect(JSON.stringify(report)).not.toContain("up-country wet zone. Badulla");
     expect(report[0]).toMatchObject({ type: "evidence", url: "https://doa.gov.lk/tomato" });
   });
+
+  it("shows current, median, and percentile metrics for unusualness", () => {
+    const report = reportFromRecords([
+      {
+        id: "1",
+        name: "get_market_statistics",
+        args: {},
+        envelope: {
+          status: "OK",
+          data: {
+            commodity: "Big Onion",
+            market: "Narahenpita",
+            unit: "Rs./kg",
+            modalPrice: 400,
+            sameMonthMedian: 240,
+            historicalPercentile: 90,
+          },
+          meta: { tool: "get_market_statistics", latencyMs: 1 },
+        },
+      },
+    ], []);
+    expect(report.filter((block) => block.type === "metric")).toEqual([
+      { type: "metric", label: "Current", value: "Rs. 400/kg" },
+      { type: "metric", label: "Historical median", value: "Rs. 240/kg" },
+      { type: "metric", label: "Percentile", value: "90th" },
+    ]);
+  });
 });

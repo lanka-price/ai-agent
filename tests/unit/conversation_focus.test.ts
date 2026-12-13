@@ -103,6 +103,19 @@ describe("spoken price analysis", () => {
     expect(text).toContain("මෙම කාලයේ සාමාන්‍යය Rs. 230/kg (නිරීක්ෂණ 8)");
     expect(text).toContain("Rs. 230.71/kg (නිරීක්ෂණ 7)");
   });
+
+  it("speaks a missing price in Sinhala instead of the English tool warning", () => {
+    const text = spokenPriceAnalysis([{
+      name: "get_market_statistics",
+      args: { commodity: "Ash Plantain", market: "Narahenpita" },
+      envelope: {
+        status: "NO_DATA",
+        warnings: ["No verified price data available."],
+      },
+    }], "si");
+    expect(text).toContain("තහවුරු මිල වාර්තාවක් නැත");
+    expect(text).not.toMatch(/No verified price/i);
+  });
 });
 
 describe("price unit spelling", () => {

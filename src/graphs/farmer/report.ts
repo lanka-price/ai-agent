@@ -22,7 +22,18 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
     if (!data) continue;
     if (typeof data.modalPrice === "number") {
       const unit = typeof data.unit === "string" ? data.unit.replace(/^rs\.?\s*\/?/i, "") || "kg" : "kg";
-      blocks.push({ type: "metric", label: String(data.commodity ?? data.market ?? "Observed price"), value: `Rs. ${data.modalPrice}/${unit}` });
+      const money = `Rs. ${data.modalPrice}/${unit}`;
+      blocks.push({ type: "metric", label: "Current", value: money });
+      if (typeof data.sameMonthMedian === "number") {
+        blocks.push({ type: "metric", label: "Historical median", value: `Rs. ${data.sameMonthMedian}/${unit}` });
+      }
+      if (typeof data.historicalPercentile === "number") {
+        blocks.push({ type: "metric", label: "Percentile", value: `${data.historicalPercentile}th` });
+      }
+      if (typeof data.recentMean === "number" && typeof data.earlierMean === "number") {
+        blocks.push({ type: "metric", label: "This period", value: `Rs. ${data.recentMean}/${unit}` });
+        blocks.push({ type: "metric", label: "Same period last year", value: `Rs. ${data.earlierMean}/${unit}` });
+      }
     }
     const evidenceBlocks = Array.isArray(data.blocks) ? data.blocks : [];
     for (const item of evidenceBlocks.slice(0, 3)) {
