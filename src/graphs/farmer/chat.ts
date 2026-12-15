@@ -2,13 +2,8 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/
 import { DynamicStructuredTool } from "@langchain/core/tools";
 import type { BindableChatModel } from "../../models/providers/base.js";
 import { ProviderCallBudget } from "../../models/provider-budget.js";
-import { StructuredOutputFailureError } from "../../models/structured-output.js";
+import { isModelTransportFailure, isProviderQuotaExhaustion, StructuredOutputFailureError } from "../../models/structured-output.js";
 import type { FarmerMessage, FarmerToolSpec, ModelDecision, ToolCallingChat } from "./types.js";
-
-function isQuota(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes("429") || message.includes("RESOURCE_EXHAUSTED") || message.includes("Quota exceeded") || message.includes("Too Many Requests");
-}
 
 function toLangChain(messages: FarmerMessage[]) {
   return messages.map((message) => {
@@ -44,6 +39,7 @@ export class LangChainToolChat implements ToolCallingChat {
         tool_calls?: Array<{ id?: string; name: string; args?: Record<string, unknown> }>;
         usage_metadata?: { input_tokens?: number; output_tokens?: number };
       };
+      this.budget.recordOutcome("succeeded");
       const text = typeof response.content === "string" ? response.content : "";
       const toolCalls = (response.tool_calls ?? []).filter((call) => call.name).map((call, index) => ({
         id: call.id || `call_${index}_${call.name}`,
@@ -57,9 +53,13 @@ export class LangChainToolChat implements ToolCallingChat {
         outputTokens: response.usage_metadata?.output_tokens,
       };
     } catch (error) {
-      if (isQuota(error)) {
+      this.budget.recordOutcome("failed");
+      if (isProviderQuotaExhaustion(error)) {
         this.budget.recordProviderQuotaExhausted();
         throw new StructuredOutputFailureError("The language model quota is exhausted.", "AI_CAPACITY_TEMPORARILY_UNAVAILABLE");
+      }
+      if (isModelTransportFailure(error)) {
+        throw new StructuredOutputFailureError("The language model service is unavailable.", "MODEL_UNAVAILABLE");
       }
       throw error;
     }

@@ -141,6 +141,7 @@ export const CAPABILITY_GROUPS = ["MARKET", "WEATHER", "CROP", "RESEARCH", "DOCU
 export type CapabilityGroup = (typeof CAPABILITY_GROUPS)[number];
 
 export interface ToolContext {
+  priceObservation?: import("./price-answer.js").PriceFacts;
   prior: ToolExecutionRecord[];
   language: "en" | "si" | "ta";
   budgets: FarmerBudgets;

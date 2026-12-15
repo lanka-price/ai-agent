@@ -4,7 +4,7 @@ import { createModelProvider } from "../../models/runtime-provider.js";
 import { LangChainStructuredModelProvider } from "../../models/providers/base.js";
 import { StructuredOutputFailureError } from "../../models/structured-output.js";
 import { LangChainToolChat } from "./chat.js";
-import { recallFocus, resolveFocus } from "./conversation.js";
+import { priceFollowup, recallFocus, resolveFocus } from "./conversation.js";
 import { runFarmerAgent } from "./graph.js";
 import { productionTools } from "./production-tools.js";
 import { explicitPriceTarget } from "./references.js";
@@ -41,6 +41,12 @@ function chatForRequest(): ToolCallingChat {
   return cachedChat;
 }
 
+const farmerChat: ToolCallingChat = {
+  decide(input) {
+    return chatForRequest().decide(input);
+  },
+};
+
 const selectSpec = {
   name: "select_groups",
   group: "RESEARCH" as const,
@@ -58,6 +64,13 @@ async function interpret(provider: LangChainStructuredModelProvider, input: Farm
     previousTask: remembered.task ?? "",
     previousCommodity: remembered.commodity ?? "",
     previousMarket: remembered.market ?? "",
+    previousCrop: remembered.crop ?? "",
+    previousObservation: remembered.observation ? {
+      date: remembered.observation.observedDate ?? remembered.observation.date,
+      source: remembered.observation.sourceOrganization,
+      priceType: remembered.observation.priceType,
+      unit: remembered.observation.unit,
+    } : null,
   });
   const interpretation = withSessionLocation(FarmerUnderstandingSchema.parse(raw), remembered, input.message);
   const focus = resolveFocus(input.message, input.screen, input.sessionId);
@@ -94,11 +107,12 @@ function judgeWith(provider: LangChainStructuredModelProvider): (items: Evidence
 
 export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutput> {
   const started = Date.now();
-  const chat = chatForRequest();
   const filter = process.env.FARMER_CAPABILITY_FILTER === "on";
-  let request = input;
+  const scriptLanguage = /[\u0B80-\u0BFF]/u.test(input.message) ? "ta" : /[\u0D80-\u0DFF]|\bkalin mase ekka compare karanna\b/iu.test(input.message) ? "si" : undefined;
+  let request = scriptLanguage ? { ...input, language: scriptLanguage as "si" | "ta" } : input;
   let judgeEvidence: ReturnType<typeof judgeWith> | undefined;
-  if (!explicitPriceTarget(input.message, input.screen)) {
+  const focus = resolveFocus(input.message, input.screen, input.sessionId);
+  if (!explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
     const provider = createModelProvider();
     if (provider instanceof LangChainStructuredModelProvider) {
       try {
@@ -106,17 +120,18 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
         request = { ...input, understanding, language: answerLanguage(understanding, input.language ?? "en") };
         judgeEvidence = judgeWith(provider);
       } catch (error) {
+        if (error instanceof StructuredOutputFailureError && error.code !== "STRUCTURED_OUTPUT_FAILURE") throw error;
         logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Farmer request understanding failed");
       }
     }
   }
   const output = await runFarmerAgent(request, {
-    chat,
+    chat: farmerChat,
     tools: productionTools,
     judgeEvidence,
     selectCapabilities: filter
       ? async (message) => {
-          const decision = await chat.decide({
+          const decision = await farmerChat.decide({
             messages: [
               { role: "system", content: "Call select_groups. Do not answer the farmer." },
               { role: "user", content: message },

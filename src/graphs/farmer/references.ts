@@ -53,6 +53,8 @@ export function explicitPriceTarget(message: string, screen?: ScreenContext): { 
   const named = spotCommodity(message);
   const commodity = named ?? (screenContextApplies(message) ? screen?.commodityName : undefined);
   if (!commodity) return undefined;
-  const market = spotMarket(message) ?? (screenContextApplies(message) ? screen?.marketName : undefined) ?? "Dambulla";
+  const namedMarket = spotMarket(message);
+  if (!namedMarket && /\b(?:at|in)\s+\p{L}/iu.test(message)) return undefined;
+  const market = namedMarket ?? screen?.marketName ?? "Dambulla";
   return { commodity, market };
 }

@@ -17,6 +17,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Record the source revision in the build
+        run: git rev-parse HEAD > dist/BUILD_SHA
       - name: Upload compiled agent
         uses: appleboy/scp-action@v0.1.7
         with:

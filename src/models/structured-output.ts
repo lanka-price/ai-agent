@@ -21,6 +21,12 @@ export class StructuredOutputFailureError extends Error {
   }
 }
 
+export function isModelTransportFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const kind = error.constructor.name;
+  return kind === "APIConnectionError" || kind === "APIConnectionTimeoutError" || kind === "InternalServerError";
+}
+
 /**
  * Distinguishes a PERMANENT schema/model incompatibility (retrying with the identical schema will
  * fail identically — e.g. Gemini's proto-based response_schema converter rejecting a construct it
@@ -38,10 +44,12 @@ function isPermanentSchemaIncompatibility(err: unknown): boolean {
 }
 
 /** A real, provider-reported daily/rate quota exhaustion — retrying will not help within this window. */
-function isProviderQuotaExhaustion(err: unknown): boolean {
+export function isProviderQuotaExhaustion(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
+  const status = typeof err === "object" && err !== null && "status" in err ? err.status : undefined;
   return (
-    message.includes("429") ||
+    status === 402 || status === 429 || message.includes("429") ||
+    /insufficient (?:balance|quota)/i.test(message) ||
     message.includes("Quota exceeded") ||
     message.includes("RESOURCE_EXHAUSTED") ||
     message.includes("Too Many Requests")
@@ -78,8 +86,11 @@ export async function invokeStructuredWithRetry<T>(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       budget.recordCall();
-      return await model.invoke(input);
+      const result = await model.invoke(input);
+      budget.recordOutcome("succeeded");
+      return result;
     } catch (err) {
+      budget.recordOutcome("failed");
       lastError = err;
       if (isProviderQuotaExhaustion(err)) {
         budget.recordProviderQuotaExhausted();
@@ -87,6 +98,9 @@ export async function invokeStructuredWithRetry<T>(
           `${options.taskName}: provider quota exhausted (not retried): ${err instanceof Error ? err.message : String(err)}`,
           "AI_CAPACITY_TEMPORARILY_UNAVAILABLE"
         );
+      }
+      if (isModelTransportFailure(err)) {
+        throw new StructuredOutputFailureError(`${options.taskName}: model service unavailable.`, "MODEL_UNAVAILABLE");
       }
       if (isPermanentSchemaIncompatibility(err)) {
         throw new StructuredOutputFailureError(

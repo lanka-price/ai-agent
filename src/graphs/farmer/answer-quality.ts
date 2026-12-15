@@ -1,4 +1,22 @@
 import type { FarmerUnderstanding } from "./understanding.js";
+import type { ToolExecutionRecord } from "./types.js";
+
+export function observedWeatherReply(records: ToolExecutionRecord[], language: "en" | "si" | "ta"): string | undefined {
+  const data = [...records].reverse().find((record) => record.name === "get_weather_data" && record.envelope.status === "OK")?.envelope.data;
+  if (!data || typeof data !== "object") return undefined;
+  const { location, source, observedAt, temperatureC, humidityPct } = data as Record<string, unknown>;
+  if (typeof location !== "string" || typeof source !== "string" || typeof observedAt !== "string") return undefined;
+  const temperature = typeof temperatureC === "number" && Number.isFinite(temperatureC) ? `${temperatureC}°C` : undefined;
+  const humidity = typeof humidityPct === "number" && Number.isFinite(humidityPct) ? `${humidityPct}%` : undefined;
+  if (!temperature && !humidity) return undefined;
+  const locale = language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-LK";
+  const date = new Date(observedAt);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const time = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Colombo" }).format(date);
+  const labels = language === "si" ? ["උෂ්ණත්වය", "ආර්ද්‍රතාව"] : language === "ta" ? ["வெப்பநிலை", "ஈரப்பதம்"] : ["Temperature", "Humidity"];
+  const measurements = [temperature && `${labels[0]} ${temperature}`, humidity && `${labels[1]} ${humidity}`].filter(Boolean).join(" · ");
+  return `${location} · ${time}\n${measurements}\n${source}`;
+}
 
 export function stripUrls(text: string): string {
   return text.replace(/https?:\/\/\S+/gi, "").replace(/\s{2,}/g, " ").trim();

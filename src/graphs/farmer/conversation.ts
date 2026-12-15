@@ -1,5 +1,6 @@
 import type { ScreenContext } from "./types.js";
 import { screenContextApplies, spotCommodity, spotMarket } from "./references.js";
+import type { PriceFacts } from "./price-answer.js";
 
 export type AnalysisKind = "unusual" | "year" | "recent" | "none";
 
@@ -7,7 +8,9 @@ export interface ConversationFocus {
   commodity?: string;
   market?: string;
   location?: string;
+  crop?: string;
   task?: string;
+  observation?: PriceFacts;
 }
 
 export interface ResolvedFocus extends ConversationFocus {
@@ -17,12 +20,14 @@ export interface ResolvedFocus extends ConversationFocus {
   explicitMarket?: string;
 }
 
-const memory = new Map<string, ConversationFocus>();
+const memory = new Map<string, { focus: ConversationFocus; expires: number }>();
+const MAX_SESSIONS = 5_000;
+const SESSION_TTL_MS = 30 * 60_000;
 
 const CULTIVATION = /grow|plant|cultivat|what vegetables|වවන්න|වගා|பயிரிட|வளர்க்க/i;
-const UNUSUAL = /unusual|අසාමාන්‍ය|අසාමානය|அசாதாரண/i;
+const UNUSUAL = /unusual|අසාමාන්‍ය|අසාමානය|அசாதாரண|^is (?:that|this|it) high[?.!]*$/i;
 const YEAR = /last year|previous year|year ago|year-over-year|පසුගිය වසර|කලින් වසර|ගිය වසර|கடந்த ஆண்டு|சென்ற ஆண்டு/i;
-const RECENT = /last month|previous month|higher than|lower than|පසුගිය මාස|කලින් මාස|கடந்த மாதம்/i;
+const RECENT = /last month|previous month|higher than|lower than|පසුගිය මාස|කලින් මාස|கடந்த மாதம்|\bkalin mase ekka compare karanna\b/i;
 
 export function priceAnalysisKind(message: string): AnalysisKind {
   if (UNUSUAL.test(message)) return "unusual";
@@ -43,18 +48,32 @@ function mentionedMarket(message: string): string | undefined {
 
 export function recallFocus(sessionId?: string): ConversationFocus {
   if (!sessionId) return {};
-  return memory.get(sessionId) ?? {};
+  const entry = memory.get(sessionId);
+  if (!entry) return {};
+  if (entry.expires > Date.now()) return entry.focus;
+  memory.delete(sessionId);
+  return {};
 }
 
 export function rememberFocus(sessionId: string | undefined, focus: ConversationFocus): void {
   if (!sessionId) return;
-  const previous = memory.get(sessionId) ?? {};
-  memory.set(sessionId, {
-    commodity: focus.commodity ?? previous.commodity,
-    market: focus.market ?? previous.market,
+  const previous = recallFocus(sessionId);
+  const commodity = focus.commodity ?? previous.commodity;
+  const market = focus.market ?? previous.market;
+  const sameSeries = commodity === previous.commodity && market === previous.market;
+  memory.delete(sessionId);
+  memory.set(sessionId, { expires: Date.now() + SESSION_TTL_MS, focus: {
+    commodity,
+    market,
     location: focus.location ?? previous.location,
+    crop: focus.crop ?? previous.crop,
     task: focus.task ?? previous.task,
-  });
+    observation: focus.observation ?? (sameSeries ? previous.observation : undefined),
+  } });
+  if (memory.size > MAX_SESSIONS) {
+    const oldest = memory.keys().next().value;
+    if (oldest !== undefined) memory.delete(oldest);
+  }
 }
 
 const PRICE_TOOLS = new Set(["get_current_price", "get_price_history", "compare_markets", "compare_commodities", "compare_periods", "get_market_statistics", "get_data_coverage"]);
@@ -63,10 +82,10 @@ const PRICE_TOOLS = new Set(["get_current_price", "get_price_history", "compare_
 export function applyPriceFocus(name: string, args: Record<string, unknown>, focus: ResolvedFocus): Record<string, unknown> {
   if (!PRICE_TOOLS.has(name) || !focus.commodity) return { ...args };
   const next = { ...args };
-  if (!focus.explicitCommodity) next.commodity = focus.commodity;
+  if (name !== "compare_commodities") next.commodity = focus.commodity;
   if (focus.explicitMarket) next.market = focus.explicitMarket;
   else if (focus.market && name !== "compare_markets") next.market = focus.market;
-  if (name === "compare_periods" && next.span == null) {
+  if (name === "compare_periods") {
     if (focus.analysis === "year") next.span = "year";
     if (focus.analysis === "recent") next.span = "month";
   }
@@ -91,11 +110,24 @@ export function resolveFocus(message: string, screen?: ScreenContext, sessionId?
   let commodity = explicitCommodity;
   let market = explicitMarket;
   if (!cultivation && cardApplies) {
-    commodity = explicitCommodity ?? screen?.commodityName;
-    market = explicitMarket ?? screen?.marketName;
+    commodity = explicitCommodity ?? remembered.observation?.productName ?? screen?.commodityName;
+    market = explicitMarket ?? remembered.observation?.marketName ?? screen?.marketName;
   } else if (!cultivation && !explicitCommodity && (analysis !== "none" || /\bwhat about\b/i.test(message))) {
     commodity = remembered.commodity ?? screen?.commodityName;
     market = explicitMarket ?? remembered.market ?? screen?.marketName;
   }
-  return { commodity, market, cardApplies, analysis, explicitCommodity, explicitMarket };
+  const observation = commodity === remembered.commodity && market === remembered.market ? remembered.observation : undefined;
+  return { commodity, market, cardApplies, analysis, explicitCommodity, explicitMarket, observation };
+}
+
+export function priceFollowup(message: string, focus: ResolvedFocus) {
+  if (!focus.commodity || !focus.market) return undefined;
+  const text = message.trim().replace(/[?.!]+$/u, "").trim();
+  if (!/^(?:(?:compared? (?:with|to) )?(?:last year|last month)|is (?:this|that|it) (?:unusual|high)|මෙය අසාමාන්‍යද|පසුගිය වසරට සාපේක්ෂව මෙය කෙසේද|kalin mase ekka compare karanna)$/iu.test(text)) return undefined;
+  const analysis = focus.analysis;
+  if (analysis === "none") return undefined;
+  return {
+    name: analysis === "unusual" ? "get_market_statistics" : "compare_periods",
+    args: { commodity: focus.commodity, market: focus.market, ...(analysis === "unusual" ? {} : { span: analysis === "year" ? "year" : "month" }) },
+  };
 }

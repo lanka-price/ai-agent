@@ -73,16 +73,18 @@ function comparisonSentence(data: Record<string, unknown>, language: Language): 
   const how = directionLabel(change, language);
   const signed = `${change > 0 ? "+" : ""}${change}%`;
   const comparison = text(data.comparison);
+  const source = text(data.source);
+  const attribution = source ? ` (${source})` : "";
   if (language === "si") {
     const earlierLabel = comparison === "year" ? "පසුගිය වසරේ එම මාසය" : comparison === "month" ? "පසුගිය මාසය" : "ඊට පෙර කාලය";
-    return `${commodity} ${market} ${kind(data.priceType, language)} මිල. මෙම කාලයේ සාමාන්‍යය ${now} (නිරීක්ෂණ ${recentCount}). ${earlierLabel} සාමාන්‍යය ${then} (නිරීක්ෂණ ${earlierCount}). වෙනස ${signed}, එනම් ${how}. අවසන් වාර්තාව ${date} දින ${latestText}.`.trim();
+    return `${commodity} ${market} ${kind(data.priceType, language)} මිල${attribution}. මෙම කාලයේ සාමාන්‍යය ${now} (නිරීක්ෂණ ${recentCount}). ${earlierLabel} සාමාන්‍යය ${then} (නිරීක්ෂණ ${earlierCount}). වෙනස ${signed}, එනම් ${how}. අවසන් වාර්තාව ${date} දින ${latestText}.`.trim();
   }
   if (language === "ta") {
     const earlierLabel = comparison === "year" ? "கடந்த ஆண்டு இதே மாதம்" : comparison === "month" ? "கடந்த மாதம்" : "அதற்கு முந்தைய காலம்";
-    return `${commodity}, ${market}, ${kind(data.priceType, language)} விலை. இந்த கால சராசரி ${now} (பதிவுகள் ${recentCount}). ${earlierLabel} சராசரி ${then} (பதிவுகள் ${earlierCount}). மாற்றம் ${signed}, அதாவது ${how}. கடைசி பதிவு ${date} அன்று ${latestText}.`.trim();
+    return `${commodity}, ${market}, ${kind(data.priceType, language)} விலை${attribution}. இந்த கால சராசரி ${now} (பதிவுகள் ${recentCount}). ${earlierLabel} சராசரி ${then} (பதிவுகள் ${earlierCount}). மாற்றம் ${signed}, அதாவது ${how}. கடைசி பதிவு ${date} அன்று ${latestText}.`.trim();
   }
   const earlierLabel = comparison === "year" ? "The same month last year" : comparison === "month" ? "Last month" : "The previous window";
-  return `${commodity} at ${market}, ${kind(data.priceType, language)}. This period averaged ${now} across ${recentCount} observations. ${earlierLabel} averaged ${then} across ${earlierCount} observations. The change is ${signed}, so the price is ${how}. The latest observation is ${latestText} on ${date}.`.trim();
+  return `${commodity} at ${market}, ${kind(data.priceType, language)}${attribution}. This period averaged ${now} across ${recentCount} observations. ${earlierLabel} averaged ${then} across ${earlierCount} observations. The change is ${signed}, so the price is ${how}. The latest observation is ${latestText} on ${date}.`.trim();
 }
 
 function statisticsSentence(data: Record<string, unknown>, language: Language): string | undefined {
@@ -101,7 +103,8 @@ function statisticsSentence(data: Record<string, unknown>, language: Language): 
   if (data.classification === "insufficient_history" || median === undefined) {
     if (language === "si") return `${commodity} ${market} මිල ${date} දින ${money} (${source} ${kind(data.priceType, language)}). එම මාසයේ පෙර නිරීක්ෂණ ${count}ක් පමණි. ${label}.`;
     if (language === "ta") return `${commodity}, ${market}, ${date} அன்று ${money} (${source} ${kind(data.priceType, language)}). இதே மாதத்தின் முந்தைய பதிவுகள் ${count} மட்டும். ${label}.`;
-    return `${commodity} at ${market} was ${money} on ${date} (${source} ${kind(data.priceType, language)}). Only ${count} earlier observations exist for that month. ${label}.`;
+    const coverage = count ? `Only ${count} earlier observations exist for that month.` : "There are no earlier observations for that month in this series.";
+    return `${commodity} at ${market} was ${money} on ${date} (${source} ${kind(data.priceType, language)}). ${coverage} There is too little history to classify the price.`;
   }
   const typical = formatRupees(median, unit);
   if (language === "si") return `${commodity} ${market} මිල ${date} දින ${money} (${source} ${kind(data.priceType, language)}). එම මාසයේ පෙර නිරීක්ෂණ ${count}ක මධ්‍යනය ${typical}. මෙම මිල ${percentile} වන ප්‍රතිශතකයේය. ${label}.`;

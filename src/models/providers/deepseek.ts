@@ -60,6 +60,7 @@ export class DeepSeekModelProvider extends LangChainStructuredModelProvider {
       model: this.fastModelName,
       temperature: 0,
       maxRetries: 0,
+      timeout: 20_000,
       configuration: { baseURL: config.deepseekBaseUrl },
       modelKwargs: { thinking: { type: "disabled" } },
     });
@@ -69,6 +70,7 @@ export class DeepSeekModelProvider extends LangChainStructuredModelProvider {
         apiKey: config.deepseekApiKey,
         model: this.strongModelName,
         maxRetries: 0,
+        timeout: 20_000,
         configuration: { baseURL: config.deepseekBaseUrl },
         // Thinking mode disabled — incompatible with forced tool_choice, confirmed live (see the
         // class doc comment above). Temperature intentionally omitted (unsupported either way).

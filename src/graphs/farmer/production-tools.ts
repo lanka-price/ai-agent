@@ -40,7 +40,7 @@ function readArchiveCache(key: string): ToolEnvelope | undefined {
     archiveCache.delete(key);
     return undefined;
   }
-  return row.envelope;
+  return { ...row.envelope, meta: { ...row.envelope.meta, cacheHit: true } };
 }
 
 function fail(tool: string, error: unknown): ToolEnvelope {
@@ -99,7 +99,10 @@ type ObservedSeries = {
   marketName: string;
 };
 
-async function observedSeries(commodity: string, market: string): Promise<ObservedSeries | undefined> {
+async function observedSeries(commodity: string, market: string, anchor?: ToolContext["priceObservation"]): Promise<ObservedSeries | undefined> {
+  if (anchor?.productName === commodity && anchor.marketName === market && anchor.priceType) {
+    return { ...anchor, observedDate: anchor.observedDate ?? anchor.date, priceType: anchor.priceType };
+  }
   const found = await agricultureDataService.getCurrentPrice({ productId: commodity, marketId: market });
   const options = found.data ? [found.data] : found.observations ?? [];
   if (!options.length) return undefined;
@@ -232,11 +235,11 @@ export const productionTools: FarmerTools = {
         }
         case "compare_periods": {
           const marketName = String(args.market);
-          const series = await observedSeries(String(args.commodity), marketName);
+          const series = await observedSeries(String(args.commodity), marketName, ctx.priceObservation);
           if (!series) return { status: "NO_DATA", warnings: ["No verified price data available."], meta: { tool: name, latencyMs: 0 } };
           if (args.span === "year" || args.span === "month") {
             const analytics = await agricultureDataService.getMarketAnalytics(
-              String(args.commodity), marketName, series.sourceOrganization, series.priceType, series.unit,
+              String(args.commodity), marketName, series.sourceOrganization, series.priceType, series.unit, series.observedDate,
             );
             if (args.span === "month") {
               const previous = analytics.windows.previousMonth;
@@ -351,17 +354,16 @@ export const productionTools: FarmerTools = {
         }
         case "get_market_statistics": {
           const marketName = typeof args.market === "string" ? args.market : "Dambulla";
-          const series = await observedSeries(String(args.commodity), marketName);
+          const series = await observedSeries(String(args.commodity), marketName, ctx.priceObservation);
           if (!series) return { status: "NO_DATA", warnings: ["No verified price data available."], meta: { tool: name, latencyMs: 0 } };
           const result = await agricultureDataService.getMarketAnalytics(
-            String(args.commodity), marketName, series.sourceOrganization, series.priceType, series.unit,
+            String(args.commodity), marketName, series.sourceOrganization, series.priceType, series.unit, series.observedDate,
           );
           const baseline = result.windows.fiveYearSameMonthBaseline;
-          const month = result.current.observedDate.slice(5, 7);
           const position = classificationFromPercentile(baseline.observedDays, result.historicalPercentile, baseline.median);
           const statement = position.classification === "insufficient_history"
-            ? `${result.dimensions.commodity} at ${result.dimensions.market} was ${result.current.value} ${series.unit} on ${result.current.observedDate} from ${series.sourceOrganization}. Only ${position.count} earlier ${month} observations exist for this ${series.priceType} series, so unusualness is not classified.`
-            : `${result.dimensions.commodity} at ${result.dimensions.market} was ${result.current.value} ${series.unit} on ${result.current.observedDate} from ${series.sourceOrganization} ${series.priceType}. Across ${position.count} earlier ${month} observations the median is ${position.median} and this price is at percentile ${position.percentile}, classified as ${position.classification}.`;
+            ? `${result.dimensions.commodity} at ${result.dimensions.market} was ${result.current.value} ${series.unit} on ${result.current.observedDate} from ${series.sourceOrganization}. Only ${position.count} earlier observations for the same month exist for this ${series.priceType} series, so unusualness is not classified.`
+            : `${result.dimensions.commodity} at ${result.dimensions.market} was ${result.current.value} ${series.unit} on ${result.current.observedDate} from ${series.sourceOrganization} ${series.priceType}. Across ${position.count} earlier observations for the same month, the median is ${position.median} and this price is at percentile ${position.percentile}, classified as ${position.classification}.`;
           return {
             status: "OK",
             data: {
@@ -440,7 +442,7 @@ export const productionTools: FarmerTools = {
         case "get_crop_calendar": {
           const need = activeNeed(ctx);
           const query = searchText(String(args.query ?? args.topic ?? ""), need);
-          const cacheKey = `${name}:${query}:${need?.location ?? ""}:${need?.district ?? ""}`;
+          const cacheKey = JSON.stringify([name, query, ctx.language, need]);
           const cached = readArchiveCache(cacheKey);
           if (cached) return cached;
           const hits = keepOfficial(await rag.search({ query, topK: 8 }));
@@ -468,6 +470,10 @@ export const productionTools: FarmerTools = {
             evidenceRefs: kept.map((hit) => hit.id),
             meta: { tool: name, latencyMs: 0 },
           };
+          if (archiveCache.size >= 500) {
+            const oldest = archiveCache.keys().next().value;
+            if (oldest !== undefined) archiveCache.delete(oldest);
+          }
           archiveCache.set(cacheKey, { at: Date.now(), envelope });
           return envelope;
         }
@@ -476,7 +482,7 @@ export const productionTools: FarmerTools = {
           const query = searchText(String(args.query), need);
           const hits = await search.search(query, 6);
           const freshnessMatters = args.freshnessMatters === true;
-          const candidates = hits.map((hit) => {
+          const candidates = hits.filter((hit) => classifySourceUrl(hit.url).decision !== "REJECTED").map((hit) => {
             const policy = classifySourceUrl(hit.url);
             const titleTerms = query.toLowerCase().split(/\s+/).filter((term) => term.length > 2 && hit.title.toLowerCase().includes(term)).length;
             const ageBoost = freshnessMatters && hit.publishedAt ? Math.max(0, 1 - (Date.now() - hit.publishedAt.getTime()) / (365 * 86_400_000)) : 0;

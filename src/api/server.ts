@@ -510,9 +510,15 @@ app.get("/health", async (req: Request, res: Response) => {
   ]);
   const priceStatus = error ? "unavailable" : "ok";
   const resolvedProvider = resolveConfiguredProvider();
+  const budget = getProviderCallBudget(resolvedProvider.provider, resolvedProvider.model);
+  const lastRequest = budget.lastOutcome();
+  const keyConfigured = resolvedProvider.provider === "google" ? Boolean(config.geminiApiKey)
+    : resolvedProvider.provider === "deepseek" ? Boolean(config.deepseekApiKey)
+    : resolvedProvider.provider === "openai" ? Boolean(config.openaiApiKey) : false;
+  const llm = !keyConfigured || lastRequest?.status === "failed" || budget.isExhausted() ? "degraded" : lastRequest ? "ok" : "unverified";
   const dependencies = {
     supabaseDataApi: priceStatus,
-    llm: config.geminiApiKey || config.deepseekApiKey || config.openaiApiKey ? "ok" : "degraded",
+    llm,
     embeddingProvider: embeddingProvider.status,
     vectorStore: vectorStore.status,
     cropCheckpoints: cropCheckpoints.status,
@@ -531,8 +537,10 @@ app.get("/health", async (req: Request, res: Response) => {
       provider: resolvedProvider.provider,
       model: resolvedProvider.model,
       status: dependencies.llm,
+      configured: keyConfigured,
+      lastRequest: lastRequest ?? null,
     },
-    providerBudget: getProviderCallBudget(resolvedProvider.provider, resolvedProvider.model).status(),
+    providerBudget: budget.status(),
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });

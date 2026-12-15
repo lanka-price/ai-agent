@@ -37,6 +37,15 @@ describe("Provider budget circuit breaker + 429 no-retry policy", () => {
     expect(calls).toBe(2);
   });
 
+  it("reports a provider connection failure without making another model call", async () => {
+    class APIConnectionError extends Error {}
+    const model = { invoke: vi.fn().mockRejectedValue(new APIConnectionError("Connection error.")) };
+
+    await expect(invokeStructuredWithRetry(model, {}, { taskName: "testTask", maxRetries: 1 }))
+      .rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+    expect(model.invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry a permanent schema incompatibility", async () => {
     let calls = 0;
     const model = {

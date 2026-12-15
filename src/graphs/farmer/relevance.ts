@@ -111,11 +111,19 @@ export async function selectEvidence<T extends EvidenceExcerpt>(
   need: RetrievalNeed | undefined,
   judge?: (items: EvidenceExcerpt[], need: RetrievalNeed) => Promise<JudgedRelevance[] | undefined>,
 ): Promise<Array<T & { relevance: EvidenceRelevance }>> {
-  if (!need) return items.map((item) => ({ ...item, relevance: { relevant: true, relevanceType: "supporting" as const, matchedEntities: [], matchedNeeds: [] } }));
-  let ranked = rankExcerpts(items, need);
+  const seen = new Set<string>();
+  const unique = items.filter((item) => {
+    const key = item.text.normalize("NFKC").toLowerCase().replace(/https?:\/\/\S+|[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (!need) return unique.map((item) => ({ ...item, relevance: { relevant: true, relevanceType: "supporting" as const, matchedEntities: [], matchedNeeds: [] } }));
+  let ranked = rankExcerpts(unique, need);
   if (judge && ranked.some((item) => item.relevance.relevant)) {
     try {
-      const judged = await judge(ranked.map((item) => ({ id: item.id, title: item.title, text: item.text.slice(0, 400), source: item.source })), need);
+      const judged = await judge(ranked.filter((item) => item.relevance.relevant).slice(0, 6).map((item) => ({ id: item.id, title: item.title, text: item.text.slice(0, 400), source: item.source })), need);
       if (judged?.length) {
         const byId = new Map(judged.map((item) => [item.id, item]));
         ranked = ranked.map((item) => {

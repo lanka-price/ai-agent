@@ -68,7 +68,7 @@ export function cardIsSubject(understanding: FarmerUnderstanding): boolean {
   return understanding.cardRelevant && !CULTIVATION_TASKS.has(understanding.task);
 }
 
-const PRICE_WORD = /\bprice\b|මිල|விலை|\brs\b|rupee/i;
+const PRICE_WORD = /\b(?:price|mila|rs)\b|මිල|விலை|rupee/i;
 
 export function withSessionLocation(understanding: FarmerUnderstanding, remembered: ConversationFocus, message = ""): FarmerUnderstanding {
   const previousCultivation = remembered.task === "cultivation_recommendation" || remembered.task === "crop_problem";

@@ -386,8 +386,8 @@ export class AgricultureDataService {
     return { productId, marketId, currentPrice: current.data.modalPrice, historicalMonthMedian: stats.median, historicalMonthMean: stats.mean, historicalPercentile: percentile, isUnusual: percentile >= 85 || percentile <= 15, fiveYearSameMonthPrices: yearly, summary: `Current price is at the ${percentile}th percentile of the prior five same-month yearly averages.` };
   }
 
-  public async getMarketAnalytics(productId: string, marketId: string, sourceOrganization = "HARTI", priceType = "wholesale", unit = "Rs/kg") {
-    const current = await this.getCurrentPrice({ productId, marketId, sourceOrganization, priceType, unit });
+  public async getMarketAnalytics(productId: string, marketId: string, sourceOrganization = "HARTI", priceType = "wholesale", unit = "Rs/kg", date?: string) {
+    const current = await this.getCurrentPrice({ productId, marketId, sourceOrganization, priceType, unit, date });
     if (!current.data) throw new ApplicationError("NO_DATA", NO_VERIFIED_PRICE_MESSAGE);
     const anchor = new Date(`${current.data.observedDate}T00:00:00Z`);
     const start = new Date(anchor);
@@ -402,7 +402,8 @@ export class AgricultureDataService {
     const previousMonthStart = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() - 1, 1));
     const previousMonthEnd = new Date(monthStart.getTime() - 86_400_000);
     const priorYearStart = new Date(Date.UTC(anchor.getUTCFullYear() - 1, anchor.getUTCMonth(), 1));
-    const priorYearComparableEnd = new Date(Date.UTC(anchor.getUTCFullYear() - 1, anchor.getUTCMonth(), anchor.getUTCDate()));
+    const lastDayOfPriorYearMonth = new Date(Date.UTC(anchor.getUTCFullYear() - 1, anchor.getUTCMonth() + 1, 0)).getUTCDate();
+    const priorYearComparableEnd = new Date(Date.UTC(anchor.getUTCFullYear() - 1, anchor.getUTCMonth(), Math.min(anchor.getUTCDate(), lastDayOfPriorYearMonth)));
     const summarize = (windowRows: PriceObservation[], expectedDays: number) => {
       const values = windowRows.map((row) => row.priceAverage);
       const stats = calculateSummaryStatistics(values);

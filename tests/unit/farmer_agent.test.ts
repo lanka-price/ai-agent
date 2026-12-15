@@ -38,6 +38,53 @@ function toolsOf(handler: FarmerTools["call"]): FarmerTools {
 }
 
 describe("farmer agent", () => {
+  it("keeps a verified series for conversational unusualness and last-year comparisons", async () => {
+    const sessionId = "series-followup-test";
+    const deps = {
+      chat: chatOf(async () => { throw new Error("a direct observed-price comparison should not need a model"); }),
+      tools: toolsOf(async (name, args, context) => {
+        if (name === "get_current_price") return ok(name, tomatoPrice);
+        expect(args).toMatchObject({ commodity: "Tomato", market: "Dambulla" });
+        expect(context.priceObservation).toMatchObject({ date: tomatoPrice.date, sourceOrganization: "HARTI", priceType: "wholesale", unit: "Rs/kg" });
+        if (name === "get_market_statistics") return ok(name, {
+          commodity: "Tomato", market: "Dambulla", unit: "Rs/kg", modalPrice: 615,
+          observedDate: tomatoPrice.date, sameMonthCount: 20, sameMonthMedian: 400, historicalPercentile: 94,
+          classification: "historically_high", source: "HARTI",
+        });
+        expect(args.span).toBe("year");
+        return ok(name, { commodity: "Tomato", market: "Dambulla", unit: "Rs/kg", recentMean: 600, earlierMean: 500,
+          changePercent: 20, recentCount: 4, earlierCount: 4, modalPrice: 615, observedDate: tomatoPrice.date, comparison: "year" });
+      }),
+    };
+    await runFarmerAgent({ message: "What is today's tomato price in Dambulla?", sessionId }, deps);
+    const unusual = await runFarmerAgent({ message: "Is that high?", sessionId }, deps);
+    const year = await runFarmerAgent({ message: "Compared with last year?", sessionId }, deps);
+
+    expect(unusual.response).toMatchObject({ type: "answer", content: expect.stringContaining("historically high") });
+    expect(year.response).toMatchObject({ type: "answer", content: expect.stringContaining("+20%") });
+    expect(year.toolTrace).toEqual(["compare_periods"]);
+  });
+
+  it("reuses an identical tool result and reports an observed weather reading", async () => {
+    let decisions = 0;
+    let weatherCalls = 0;
+    const result = await runFarmerAgent({ message: "Weather in Welimada", understanding: {
+      userLanguage: "en", task: "weather", commodity: "", market: "", crop: "", location: "Welimada",
+      temporalKind: "current", informationNeeds: ["Welimada observations"], outputLanguage: "en", cardRelevant: false, clearEnough: true,
+    } }, {
+      chat: chatOf(async () => ++decisions <= 2
+        ? { text: "", toolCalls: [{ id: `weather-${decisions}`, name: "get_weather_data", args: { location: "Keppetipola" } }] }
+        : { text: "The record is unavailable.", toolCalls: [] }),
+      tools: toolsOf(async (name, args) => {
+        weatherCalls += 1;
+        expect(args.location).toBe("Welimada");
+        return ok(name, { location: "Welimada", source: "OpenWeatherMap", observedAt: "2026-12-15T10:30:00Z", temperatureC: 19.5, humidityPct: 80 });
+      }),
+    });
+    expect(weatherCalls).toBe(1);
+    expect(result.response).toMatchObject({ type: "answer", content: expect.stringContaining("Temperature 19.5°C") });
+  });
+
   it("answers an explicit price from the database and does not call a model", async () => {
     let modelCalled = false;
     const output = await runFarmerAgent(
@@ -216,10 +263,14 @@ describe("farmer agent", () => {
   });
 
   it("stops when the tool budget is used up", async () => {
+    let calls = 0;
     const output = await runFarmerAgent(
       { message: "Tell me about the weather in Badulla and what to plant.", language: "en" },
       {
-        chat: chatOf(async () => ({ text: "", toolCalls: [{ id: `w${Math.random()}`, name: "get_weather_data", args: { location: "Badulla" } }] })),
+        chat: chatOf(async () => {
+          calls += 1;
+          return { text: "", toolCalls: [{ id: `w${calls}`, name: "get_weather_data", args: { location: calls === 1 ? "Badulla" : "Welimada" } }] };
+        }),
         tools: toolsOf(async (name) => ({ status: "UNAVAILABLE", warnings: ["No weather provider."], meta: { tool: name, latencyMs: 1 } })),
         budgets: { maxIterations: 6, maxToolCalls: 2, maxWebSearches: 1, maxFetchedSources: 1, maxEvidenceBlocks: 2, maxRuntimeMs: 5_000 },
       }

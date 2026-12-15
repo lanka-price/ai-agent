@@ -20,6 +20,7 @@ import { config } from "../config/index.js";
 export class ProviderCallBudget {
   private windowStart = Date.now();
   private callsInWindow = 0;
+  private lastRequest?: { status: "succeeded" | "failed"; at: string };
   private readonly windowMs = 24 * 60 * 60 * 1000;
 
   constructor(private readonly provider: string, private readonly model: string, private readonly dailyBudget: number) {}
@@ -40,6 +41,14 @@ export class ProviderCallBudget {
   public recordCall(): void {
     this.rollWindowIfNeeded();
     this.callsInWindow += 1;
+  }
+
+  public recordOutcome(status: "succeeded" | "failed"): void {
+    this.lastRequest = { status, at: new Date().toISOString() };
+  }
+
+  public lastOutcome() {
+    return this.lastRequest;
   }
 
   /** Records a real provider-reported quota exhaustion (429) — snaps the breaker fully open
@@ -64,6 +73,7 @@ export class ProviderCallBudget {
   public resetForTests(): void {
     this.windowStart = Date.now();
     this.callsInWindow = 0;
+    this.lastRequest = undefined;
   }
 }
 
