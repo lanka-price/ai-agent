@@ -57,7 +57,7 @@ export function rememberFocus(sessionId: string | undefined, focus: Conversation
   });
 }
 
-const PRICE_TOOLS = new Set(["get_current_price", "get_price_history", "compare_markets", "compare_periods", "get_market_statistics", "get_data_coverage"]);
+const PRICE_TOOLS = new Set(["get_current_price", "get_price_history", "compare_markets", "compare_commodities", "compare_periods", "get_market_statistics", "get_data_coverage"]);
 
 /** The farmer's words and the open card choose the crop and market. A model argument does not. */
 export function applyPriceFocus(name: string, args: Record<string, unknown>, focus: ResolvedFocus): Record<string, unknown> {

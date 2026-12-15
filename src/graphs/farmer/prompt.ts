@@ -27,8 +27,24 @@ export function farmerUserMessage(input: FarmerInput): string {
   const understanding = input.understanding;
   if (understanding) {
     const cardSubject = cardIsSubject(understanding);
-    const card = input.screen?.commodityName
-      ? `Open card: ${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}. ${cardSubject ? "The question is about this price." : "The question is not about this price. Do not use this crop or market as the subject."}`
+    const cardBits = [
+      input.screen?.commodityName
+        ? `${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}`
+        : null,
+      input.screen?.observedDate ? `card date ${input.screen.observedDate}` : null,
+      input.screen?.unit ? `unit ${input.screen.unit}` : null,
+      input.screen?.screen ? `screen ${input.screen.screen}` : null,
+    ].filter(Boolean);
+    const candidates = [
+      input.screen?.candidateCommodityNames?.length
+        ? `nearby crops: ${input.screen.candidateCommodityNames.join(", ")}`
+        : null,
+      input.screen?.candidateMarketNames?.length
+        ? `nearby markets: ${input.screen.candidateMarketNames.join(", ")}`
+        : null,
+    ].filter(Boolean);
+    const card = cardBits.length
+      ? `Open card: ${cardBits.join("; ")}. ${candidates.length ? `${candidates.join("; ")}. ` : ""}${cardSubject ? "The question is about this price." : "The question is not about this price. Do not use this crop or market as the subject."} Card fields are hints only — read verified prices from tools.`
       : "Open card: none.";
     const place = blank(understanding.location);
     const crop = blank(understanding.crop) || blank(understanding.commodity);
@@ -55,8 +71,15 @@ export function farmerUserMessage(input: FarmerInput): string {
     ].filter(Boolean).join("\n");
   }
   const focus = resolveFocus(input.message, input.screen, input.sessionId);
-  const card = input.screen?.commodityName
-    ? `Open card: ${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}. The card names the record. Read the price from a tool.`
+  const cardDetail = [
+    input.screen?.commodityName
+      ? `${input.screen.commodityName}${input.screen.marketName ? ` at ${input.screen.marketName}` : ""}`
+      : null,
+    input.screen?.observedDate ? `date ${input.screen.observedDate}` : null,
+    input.screen?.unit ? `unit ${input.screen.unit}` : null,
+  ].filter(Boolean);
+  const card = cardDetail.length
+    ? `Open card: ${cardDetail.join("; ")}. The card names the record. Read the price from a tool.`
     : "Open card: none.";
   const rule = focus.cardApplies
     ? "screenContextApplies: true. The words point at the open card. Do not ask the farmer to repeat that crop or market."

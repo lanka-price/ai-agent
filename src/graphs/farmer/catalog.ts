@@ -24,6 +24,12 @@ export const toolCatalog: FarmerToolSpec[] = [
     schema: z.object({ commodity, markets: z.array(z.string().min(2)).min(2).max(6) }),
   },
   {
+    name: "compare_commodities",
+    group: "MARKET",
+    description: "Compare the latest observed prices of several crops at one market. Use when the farmer asks which crop is higher at this market.",
+    schema: z.object({ market, commodities: z.array(z.string().min(2)).min(2).max(6) }),
+  },
+  {
     name: "compare_periods",
     group: "MARKET",
     description: "Compare two observed windows for one crop at one market. Use span year for last year and span month for last month. The percentage is calculated by the server.",

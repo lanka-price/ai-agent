@@ -37,8 +37,8 @@ function priceNumbers(records: ToolExecutionRecord[]): Set<string> {
   const allowed = new Set<string>();
   for (const record of records) {
     if (record.envelope.status !== "OK") continue;
-    if (!record.name.startsWith("get_") && record.name !== "compare_markets" && record.name !== "compare_periods") continue;
-    if (!record.name.includes("price") && record.name !== "compare_markets" && record.name !== "compare_periods" && record.name !== "get_market_statistics" && record.name !== "get_data_coverage") continue;
+    if (!record.name.startsWith("get_") && record.name !== "compare_markets" && record.name !== "compare_commodities" && record.name !== "compare_periods") continue;
+    if (!record.name.includes("price") && record.name !== "compare_markets" && record.name !== "compare_commodities" && record.name !== "compare_periods" && record.name !== "get_market_statistics" && record.name !== "get_data_coverage") continue;
     numbersIn(record.envelope.data, allowed);
   }
   return allowed;

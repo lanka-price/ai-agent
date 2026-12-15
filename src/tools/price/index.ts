@@ -21,6 +21,10 @@ export const GetPriceHistoryInputSchema = z.object({
 });
 
 export const CompareMarketsInputSchema = z.object({ productId: z.string(), marketIds: z.array(z.string()).min(1).max(18) });
+export const CompareCommoditiesInputSchema = z.object({
+  marketId: z.string(),
+  productIds: z.array(z.string()).min(2).max(6),
+});
 
 export class PriceTools {
   public static async getCurrentPrice(input: { productId: string; marketId: string; sourceOrganization?: string; priceType?: "wholesale" | "retail"; unit?: string }) {
@@ -64,6 +68,29 @@ export class PriceTools {
       }
     }
     return { productId: String(commodity.id), productName: commodity.name, comparisons };
+  }
+
+  /** Latest observed prices for several crops at one market. Crops with no row are omitted. */
+  public static async compareCommodities(input: z.infer<typeof CompareCommoditiesInputSchema>) {
+    const market = await marketRepository.resolve(input.marketId);
+    const comparisons = [];
+    for (const productId of input.productIds) {
+      const result = await agricultureDataService.getCurrentPrice({
+        productId, marketId: input.marketId, sourceOrganization: "HARTI", priceType: "wholesale", unit: "Rs/kg",
+      });
+      if (result.data) {
+        comparisons.push({
+          productId: result.data.productId,
+          productName: result.data.productName,
+          modalPrice: result.data.modalPrice,
+          minPrice: result.data.minPrice,
+          maxPrice: result.data.maxPrice,
+          unit: result.data.unit,
+          date: result.data.date,
+        });
+      }
+    }
+    return { marketId: String(market.id), marketName: market.name, comparisons };
   }
 
   public static async searchProducts(query: string) { return commodityRepository.search(query); }

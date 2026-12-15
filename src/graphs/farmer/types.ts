@@ -55,6 +55,12 @@ export const DEFAULT_BUDGETS: FarmerBudgets = {
 export interface ScreenContext {
   commodityName?: string;
   marketName?: string;
+  /** Card date shown on screen — hint only; tools re-fetch verified rows. */
+  observedDate?: string;
+  unit?: string;
+  screen?: "home" | "prices" | "detail" | "ask" | "season";
+  candidateCommodityNames?: string[];
+  candidateMarketNames?: string[];
 }
 
 export interface FarmerInput {

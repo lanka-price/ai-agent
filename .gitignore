@@ -1,11 +1,37 @@
+# Dependencies & build
 node_modules/
 dist/
-.tessdata/
 coverage/
-.env
-.env*.local
-.DS_Store
-*.log
 *.tsbuildinfo
+
+# Env & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Tooling / local scratch
 .agents/
+.claude/
+.tessdata/
+.turbo/
+.cache/
+scratch/
 eval/results/
+skills-lock.json
+
+# Logs & OS
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.tmp
+*.bak

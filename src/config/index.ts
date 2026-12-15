@@ -34,7 +34,7 @@ const configSchema = z.object({
   cropQuestionSoftMax: z.coerce.number().int().min(3).max(7).default(6),
   sourceStorageBucket: z.string().min(3).default("agriculture-sources"),
   maxSourceBytes: z.coerce.number().int().positive().max(20 * 1024 * 1024).default(20 * 1024 * 1024),
-  weatherProvider: z.enum(["weatherapi", "unconfigured"]).default("unconfigured"),
+  weatherProvider: z.enum(["weatherapi", "openweathermap", "unconfigured"]).default("unconfigured"),
   weatherApiKey: z.string().optional(),
   // Test-only escape hatch for auth middleware. Only has any effect when nodeEnv === "test" AND
   // this value is explicitly set (never in a real deployment's env), so production auth can never

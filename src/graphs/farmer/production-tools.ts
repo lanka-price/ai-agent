@@ -205,6 +205,31 @@ export const productionTools: FarmerTools = {
             meta: { tool: name, latencyMs: 0 },
           };
         }
+        case "compare_commodities": {
+          const result = await PriceTools.compareCommodities({
+            marketId: String(args.market),
+            productIds: args.commodities as string[],
+          });
+          if (!result.comparisons.length) {
+            return { status: "NO_DATA", warnings: ["No observed prices for those crops at that market."], meta: { tool: name, latencyMs: 0 } };
+          }
+          return {
+            status: "OK",
+            data: {
+              marketName: result.marketName,
+              crops: result.comparisons.map((row) => ({
+                productName: row.productName,
+                modalPrice: row.modalPrice,
+                minPrice: row.minPrice,
+                maxPrice: row.maxPrice,
+                date: row.date,
+                unit: row.unit,
+              })),
+            },
+            evidenceRefs: result.comparisons.map((row) => `price:${row.productId}:${row.date}`),
+            meta: { tool: name, latencyMs: 0 },
+          };
+        }
         case "compare_periods": {
           const marketName = String(args.market);
           const series = await observedSeries(String(args.commodity), marketName);

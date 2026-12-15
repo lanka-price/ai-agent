@@ -137,7 +137,7 @@ export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
     }];
   }
 
-  if (record.name.includes("price") || record.name === "compare_markets" || record.name === "compare_periods" || record.name === "get_market_statistics" || record.name === "get_data_coverage") {
+  if (record.name.includes("price") || record.name === "compare_markets" || record.name === "compare_commodities" || record.name === "compare_periods" || record.name === "get_market_statistics" || record.name === "get_data_coverage") {
     return [{
       id: record.envelope.evidenceRefs?.[0] ?? record.id,
       tool: record.name,

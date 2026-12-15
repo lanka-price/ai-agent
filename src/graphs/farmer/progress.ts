@@ -54,6 +54,8 @@ export function toolGoal(name: string, args: Record<string, unknown>, language: 
       return where ? `Read recorded prices for ${where}` : "Read recorded prices";
     case "compare_markets":
       return `Compare markets for ${commodity || "the crop"}`;
+    case "compare_commodities":
+      return `Compare crops at ${typeof args.market === "string" ? args.market : "the market"}`;
     case "compare_periods":
       return `Compare two periods for ${where || "the crop"}`;
     case "get_market_statistics":

@@ -123,19 +123,47 @@ const QueryBodySchema = z.object({
   context: z.object({
     commodityId: z.number().int().positive().optional(),
     marketId: z.number().int().positive().optional(),
+    observedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    unit: z.string().max(32).optional(),
+    screen: z.enum(["home", "prices", "detail", "ask", "season"]).optional(),
+    candidateCommodityIds: z.array(z.number().int().positive()).max(8).optional(),
+    candidateMarketIds: z.array(z.number().int().positive()).max(8).optional(),
   }).optional(),
 });
 
+type QueryContextBody = z.infer<typeof QueryBodySchema>["context"];
+
 /** Resolves client-supplied numeric context hints into real catalog names, never trusting them as-is. */
-async function resolveQueryContext(context?: { commodityId?: number; marketId?: number }): Promise<{ selectedProduct?: string; selectedMarket?: string }> {
+async function resolveQueryContext(context?: QueryContextBody): Promise<{
+  selectedProduct?: string;
+  selectedMarket?: string;
+  observedDate?: string;
+  unit?: string;
+  screen?: QueryContextBody extends undefined ? undefined : NonNullable<QueryContextBody>["screen"];
+  candidateCommodityNames?: string[];
+  candidateMarketNames?: string[];
+}> {
   if (!context) return {};
+  const needCommodities = Boolean(context.commodityId || context.candidateCommodityIds?.length);
+  const needMarkets = Boolean(context.marketId || context.candidateMarketIds?.length);
   const [commodities, markets] = await Promise.all([
-    context.commodityId ? commodityRepository.list() : Promise.resolve([]),
-    context.marketId ? marketRepository.list() : Promise.resolve([]),
+    needCommodities ? commodityRepository.list() : Promise.resolve([]),
+    needMarkets ? marketRepository.list() : Promise.resolve([]),
   ]);
+  const commodityNames = new Map(commodities.map((c) => [c.id, c.name]));
+  const marketNames = new Map(markets.map((m) => [m.id, m.name]));
   return {
-    selectedProduct: context.commodityId ? commodities.find((c) => c.id === context.commodityId)?.name : undefined,
-    selectedMarket: context.marketId ? markets.find((m) => m.id === context.marketId)?.name : undefined,
+    selectedProduct: context.commodityId ? commodityNames.get(context.commodityId) : undefined,
+    selectedMarket: context.marketId ? marketNames.get(context.marketId) : undefined,
+    observedDate: context.observedDate,
+    unit: context.unit,
+    screen: context.screen,
+    candidateCommodityNames: context.candidateCommodityIds
+      ?.map((id) => commodityNames.get(id))
+      .filter((name): name is string => Boolean(name)),
+    candidateMarketNames: context.candidateMarketIds
+      ?.map((id) => marketNames.get(id))
+      .filter((name): name is string => Boolean(name)),
   };
 }
 const CropStartBodySchema = z.object({
@@ -174,6 +202,11 @@ app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimit
       screen: {
         commodityName: resolvedContext.selectedProduct,
         marketName: resolvedContext.selectedMarket,
+        observedDate: resolvedContext.observedDate,
+        unit: resolvedContext.unit,
+        screen: resolvedContext.screen,
+        candidateCommodityNames: resolvedContext.candidateCommodityNames,
+        candidateMarketNames: resolvedContext.candidateMarketNames,
       },
     });
     logger.info(
