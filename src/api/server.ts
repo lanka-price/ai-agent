@@ -52,10 +52,26 @@ app.use((req, res, next) => {
   next();
 });
 const allowedOrigins = new Set(config.corsOrigins.split(",").map((value) => value.trim()).filter(Boolean));
+
+/** Expo web / Metro send Origin: http://localhost:8081 (or similar). Native RN often sends none. */
+function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin || origin === "null") return true;
+  if (config.nodeEnv !== "production") return true;
+  if (allowedOrigins.has(origin)) return true;
+  try {
+    const { hostname } = new URL(origin);
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "10.0.2.2") return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || config.nodeEnv !== "production" || allowedOrigins.has(origin)) return callback(null, true);
-    callback(new Error("CORS origin denied"));
+    // callback(null, false) denies without throwing — Error here became HTTP 500 for mobile/Expo.
+    if (isAllowedCorsOrigin(origin)) return callback(null, true);
+    callback(null, false);
   },
   credentials: true,
 }));
