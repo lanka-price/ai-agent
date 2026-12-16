@@ -21,6 +21,7 @@ export interface StructuredChatModel {
 
 /** The raw chat model, with provider tool-calling. The farmer loop binds tools itself. */
 export interface BindableChatModel {
+  invoke(input: unknown): Promise<unknown>;
   bindTools(tools: unknown[]): { invoke(input: unknown): Promise<unknown> };
 }
 

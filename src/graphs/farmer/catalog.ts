@@ -101,7 +101,7 @@ export const toolCatalog: FarmerToolSpec[] = [
   {
     name: "investigate_crop_problem",
     group: "CROP",
-    description: "Hand a pest, disease, or symptom description to the crop investigation workflow. Use when the farmer describes what is wrong with a plant. Do not answer with a pesticide dose yourself.",
+    description: "Find trusted crop-specific symptom and non-chemical management evidence for a plant problem. Use the farmer’s crop and symptoms. A match does not confirm a field diagnosis.",
     schema: z.object({
       crop: z.string().min(2).optional(),
       problem: z.string().min(3).max(2000),

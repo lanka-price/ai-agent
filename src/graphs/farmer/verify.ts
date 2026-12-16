@@ -171,7 +171,7 @@ export async function groundAnswer(
   }
 
   resetSemanticUsage();
-  let modelBudget = 4;
+  let modelBudget = records.some(({ name }) => name === "investigate_crop_problem") ? 2 : 4;
   const atomic = await verifyAtomicClaims(kept.join(" "), units, async (claim, allUnits, decision) => {
     if (!semanticEligible(claim) || modelBudget <= 0) return decision;
     const judged = await sameRecordEntailment(claim, allUnits, modelBudget);

@@ -25,14 +25,14 @@ export class LangChainToolChat implements ToolCallingChat {
       throw new StructuredOutputFailureError("Provider call budget is exhausted.", "AI_CAPACITY_TEMPORARILY_UNAVAILABLE");
     }
     this.budget.recordCall();
-    const bound = this.model.bindTools(input.tools.map((spec) => new DynamicStructuredTool({
+    const bound = input.tools.length ? this.model.bindTools(input.tools.map((spec) => new DynamicStructuredTool({
       name: spec.name,
       description: spec.description,
       schema: spec.schema,
       func: async () => {
         throw new Error("Tools are executed by the farmer graph, not by the model client.");
       },
-    })));
+    }))) : this.model;
     try {
       const response = await bound.invoke(toLangChain(input.messages)) as {
         content?: unknown;

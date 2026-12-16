@@ -54,9 +54,9 @@ export function htmlToBlocks(html: string, sourceId: string): EvidenceBlock[] {
   const blocks: EvidenceBlock[] = [];
   const headingPath: string[] = [];
 
-  $("h1, h2, h3, p, li, table").each((_, element) => {
+  $("h1, h2, h3, h4, h5, h6, p, li, table").each((_, element) => {
     const tag = element.tagName?.toLowerCase() ?? "";
-    if (tag === "h1" || tag === "h2" || tag === "h3") {
+    if (/^h[1-6]$/.test(tag)) {
       const text = cleanText($(element).text());
       if (!text) return;
       const level = Number(tag[1]);

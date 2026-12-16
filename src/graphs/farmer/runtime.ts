@@ -7,7 +7,7 @@ import { LangChainToolChat } from "./chat.js";
 import { priceFollowup, recallFocus, resolveFocus } from "./conversation.js";
 import { runFarmerAgent } from "./graph.js";
 import { productionTools } from "./production-tools.js";
-import { explicitPriceTarget } from "./references.js";
+import { explicitPriceTarget, spotCommodity } from "./references.js";
 import type { EvidenceExcerpt, JudgedRelevance, RetrievalNeed } from "./relevance.js";
 import { answerLanguage, FarmerUnderstandingSchema, withSessionLocation, type FarmerUnderstanding } from "./understanding.js";
 import { CAPABILITY_GROUPS, type CapabilityGroup, type FarmerInput, type FarmerOutput, type ToolCallingChat } from "./types.js";
@@ -73,6 +73,9 @@ async function interpret(provider: LangChainStructuredModelProvider, input: Farm
     } : null,
   });
   const interpretation = withSessionLocation(FarmerUnderstandingSchema.parse(raw), remembered, input.message);
+  if (interpretation.task === "crop_problem" && !interpretation.crop.trim() && remembered.task === "crop_problem" && remembered.crop) {
+    interpretation.crop = remembered.crop;
+  }
   const focus = resolveFocus(input.message, input.screen, input.sessionId);
   if (interpretation.task === "general_followup" && focus.commodity && (focus.cardApplies || focus.analysis !== "none" || focus.explicitMarket)) {
     return {
@@ -105,6 +108,20 @@ function judgeWith(provider: LangChainStructuredModelProvider): (items: Evidence
   };
 }
 
+function obviousCropProblem(input: FarmerInput): FarmerUnderstanding | undefined {
+  const problem = /\b(?:curl(?:s|ing|ed)?|wilt(?:s|ing|ed)?|yellowing|spots?|whitefl(?:y|ies)|rotting)\b|කොඩව|මැලව|කහ වෙන|காய்கிறது|வாட|சுருள்/i.test(input.message);
+  if (!problem) return undefined;
+  const previous = recallFocus(input.sessionId);
+  const crop = spotCommodity(input.message) ?? (previous.task === "crop_problem" ? previous.crop : undefined);
+  if (!crop) return undefined;
+  const language = /[\u0B80-\u0BFF]/u.test(input.message) ? "ta" : /[\u0D80-\u0DFF]|\b(?:mage|innawa|wenawa|mokada)\b/iu.test(input.message) ? "si" : input.language ?? "en";
+  return {
+    task: "crop_problem", crop, commodity: "", market: "", location: "",
+    userLanguage: language, outputLanguage: language, temporalKind: "current",
+    informationNeeds: [`${crop} ${input.message.slice(0, 150)}`], cardRelevant: false, clearEnough: true,
+  };
+}
+
 export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutput> {
   const started = Date.now();
   const filter = process.env.FARMER_CAPABILITY_FILTER === "on";
@@ -113,16 +130,22 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
   let judgeEvidence: ReturnType<typeof judgeWith> | undefined;
   const focus = resolveFocus(input.message, input.screen, input.sessionId);
   if (!explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
-    const provider = createModelProvider();
-    if (provider instanceof LangChainStructuredModelProvider) {
-      try {
-        const understanding = await interpret(provider, input);
-        request = { ...input, understanding, language: answerLanguage(understanding, input.language ?? "en") };
-        judgeEvidence = judgeWith(provider);
-      } catch (error) {
-        if (error instanceof StructuredOutputFailureError && error.code !== "STRUCTURED_OUTPUT_FAILURE") throw error;
-        logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Farmer request understanding failed");
+    const fallback = obviousCropProblem(input);
+    if (fallback && spotCommodity(input.message) && !/\b(?:price|mila|cost|wholesale|retail)\b|මිල|விலை/i.test(input.message)) {
+      request = { ...input, understanding: fallback, language: answerLanguage(fallback, input.language ?? "en") };
+    } else try {
+      const provider = createModelProvider();
+      const interpreted = provider instanceof LangChainStructuredModelProvider ? await interpret(provider, input) : undefined;
+      const understanding = interpreted?.task === "crop_problem" ? interpreted : fallback ?? interpreted;
+      request = { ...input, understanding, language: answerLanguage(understanding, input.language ?? "en") };
+      if (provider instanceof LangChainStructuredModelProvider) judgeEvidence = judgeWith(provider);
+    } catch (error) {
+      if (fallback) {
+        request = { ...input, understanding: fallback, language: answerLanguage(fallback, input.language ?? "en") };
+      } else if (!(error instanceof StructuredOutputFailureError) || error.code !== "STRUCTURED_OUTPUT_FAILURE") {
+        throw error;
       }
+      logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Farmer request understanding failed");
     }
   }
   const output = await runFarmerAgent(request, {

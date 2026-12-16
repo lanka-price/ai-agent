@@ -8,7 +8,7 @@ import { FetchEngine } from "../../search/fetch/engine.js";
 import { isFixtureReference } from "../../ingestion/fixture-guard.js";
 import { classifySourceUrl } from "../../ingestion/source-policy.js";
 import { classificationFromPercentile } from "./price-position.js";
-import { LankaPriceStateSchema } from "../../schemas/state.js";
+import { researchCropProblem } from "./crop-research.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
 import { resolvePlace } from "./locations.js";
@@ -596,35 +596,8 @@ export const productionTools: FarmerTools = {
           if (!images.length) return { status: "NO_DATA", warnings: ["No captioned official image was found. An image would not confirm a diagnosis."], meta: { tool: name, latencyMs: 0 } };
           return { status: "OK", data: { images: images.slice(0, 4), note: "Images illustrate a source page. They are not a confirmed diagnosis." }, meta: { tool: name, latencyMs: 0 } };
         }
-        case "investigate_crop_problem": {
-          const { CropInvestigationGraphRunner } = await import("../crop/index.js");
-          const runner = new CropInvestigationGraphRunner();
-          const state = LankaPriceStateSchema.parse({
-            requestId: `crop_${Date.now()}`,
-            userMessage: String(args.problem),
-            language: ctx.language,
-            entities: { crops: typeof args.crop === "string" ? [args.crop] : [], markets: [], locations: [] },
-          });
-          const started = await runner.start(state);
-          const response = started.state.response;
-          if (response?.type === "question") {
-            return {
-              status: "NEEDS_USER",
-              data: {
-                sessionId: response.sessionId,
-                questionId: response.questionId,
-                questionText: response.questionText,
-                turnIndex: response.turnIndex,
-                purpose: response.purpose,
-              },
-              meta: { tool: name, latencyMs: 0 },
-            };
-          }
-          if (response && "content" in response && typeof response.content === "string") {
-            return { status: "OK", data: { summary: response.content.slice(0, 800) }, meta: { tool: name, latencyMs: 0 } };
-          }
-          return { status: "OK", data: { summary: "The crop investigation finished without a further question." }, meta: { tool: name, latencyMs: 0 } };
-        }
+        case "investigate_crop_problem":
+          return await researchCropProblem(String(args.crop ?? ctx.need?.crop ?? ""), String(args.problem), ctx, { fetcher, rag, search });
         default:
           return { status: "ERROR", warnings: [`Unknown tool ${name}.`], meta: { tool: name, latencyMs: 0 } };
       }
