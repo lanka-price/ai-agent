@@ -8,6 +8,9 @@ import { FetchEngine } from "../../search/fetch/engine.js";
 import { isFixtureReference } from "../../ingestion/fixture-guard.js";
 import { classifySourceUrl } from "../../ingestion/source-policy.js";
 import { classificationFromPercentile } from "./price-position.js";
+import { readPriceMovement, type PriceMovement } from "./price-movement.js";
+import { researchPriceDrivers } from "./price-drivers.js";
+import { ShortLivedCache } from "../../services/research-cache.js";
 import { researchCropProblem } from "./crop-research.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
@@ -145,11 +148,34 @@ function keepOfficial<T extends { url?: string; title?: string; text?: string }>
 const rag = new RAGService();
 const search = new DuckDuckGoWebSearchProvider();
 const fetcher = new FetchEngine();
+const priceDriverCache = new ShortLivedCache<ToolEnvelope>(128);
 
 export const productionTools: FarmerTools = {
   async call(name, args, ctx: ToolContext): Promise<ToolEnvelope> {
     try {
       switch (name) {
+        case "get_price_movement":
+          return await readPriceMovement({
+            commodity: String(args.commodity), market: String(args.market),
+            date: typeof args.date === "string" ? args.date : undefined,
+            unit: typeof args.unit === "string" ? args.unit : undefined,
+          }, agricultureDataService);
+        case "research_price_drivers": {
+          const observation = ctx.prior.find((record) => record.name === "get_price_movement" && record.envelope.status === "OK");
+          if (!observation?.envelope.data) return { status: "NO_DATA", meta: { tool: name, latencyMs: 0 } };
+          const movement = observation.envelope.data as PriceMovement;
+          const key = priceDriverCache.buildKey({
+            question: movement.priceRowId,
+            extra: [movement.sourceDocumentId, ctx.budgets.maxFetchedSources, ctx.budgets.maxWebSearches],
+          });
+          const cached = priceDriverCache.get(key);
+          if (cached) return { ...cached, meta: { ...cached.meta, latencyMs: 0 } };
+          const result = await researchPriceDrivers(movement, ctx, { rag, search, fetcher });
+          if (result.status === "OK" || (result.data as { sourceDocumentUrl?: string } | undefined)?.sourceDocumentUrl) {
+            priceDriverCache.set(key, result, movement.priceRowId);
+          }
+          return result;
+        }
         case "get_current_price": {
           const marketName = typeof args.market === "string" ? args.market : "Dambulla";
           const series = await observedSeries(String(args.commodity), marketName);

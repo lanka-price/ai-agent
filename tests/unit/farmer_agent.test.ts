@@ -166,7 +166,7 @@ describe("farmer agent", () => {
   it("chooses the next tool only after seeing the previous result", async () => {
     async function run(rag: "NO_DATA" | "OK") {
       return runFarmerAgent(
-        { message: "Why has tomato become expensive?", language: "en", screen: { commodityName: "Beans", marketName: "Pettah" } },
+        { message: "What did the bulletins report about the Dambulla tomato price increase?", language: "en", screen: { commodityName: "Beans", marketName: "Pettah" } },
         {
           chat: chatOf(async ({ messages }): Promise<ModelDecision> => {
             const tools = messages.filter((message) => message.role === "tool");

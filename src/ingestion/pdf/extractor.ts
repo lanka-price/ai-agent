@@ -21,6 +21,8 @@ export interface PdfExtractionResult {
 }
 export interface PdfExtractOptions {
   language?: "en" | "si" | "ta";
+  maxPages?: number;
+  textOnly?: boolean;
 }
 
 type PositionedItem = { text: string; x: number; y: number };
@@ -42,7 +44,8 @@ export class PdfExtractor {
       const tables: PdfTableEvidence[] = [];
       const warnings: string[] = [];
       const weak: number[] = [];
-      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const pageLimit = Math.min(pdf.numPages, options.maxPages ?? pdf.numPages);
+      for (let pageNumber = 1; pageNumber <= pageLimit; pageNumber++) {
         const page = await pdf.getPage(pageNumber);
         const content = await page.getTextContent();
         const items: PositionedItem[] = (content.items as any[]).filter((item) => typeof item.str === "string" && item.str.trim())
@@ -52,11 +55,11 @@ export class PdfExtractor {
         const letters = text.match(/\p{L}/gu)?.length ?? 0;
         if (letters >= 40) {
           pages.push({ pageNumber, text, extractionMethod: "text" });
-          tables.push(...this.tables(lines, pageNumber));
+          if (!options.textOnly) tables.push(...this.tables(lines, pageNumber));
         } else weak.push(pageNumber);
       }
-      const ocrTargets = weak.slice(0, 3);
-      if (weak.length > ocrTargets.length) warnings.push("OCR read the first 3 scanned pages.");
+      const ocrTargets = options.textOnly ? [] : weak.slice(0, 3);
+      if (!options.textOnly && weak.length > ocrTargets.length) warnings.push("OCR read the first 3 scanned pages.");
       if (ocrTargets.length) {
         try {
           const language = options.language ?? "en";
@@ -92,6 +95,10 @@ export class PdfExtractor {
         }
       }
       pages.sort((a, b) => a.pageNumber - b.pageNumber);
+      if (options.textOnly) {
+        if (!pages.length) throw new Error("PDF_PARSE_FAILED: no extractable text.");
+        return { title, pageCount: pdf.numPages, pages, tables, warnings, chunks: [] };
+      }
       const chunks: TextChunk[] = [];
       for (const page of pages) {
         chunks.push(...this.chunker.chunkText(`${title}\nPage ${page.pageNumber}\n\n${page.text}`, 2_400, 320, {

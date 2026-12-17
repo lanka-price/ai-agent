@@ -7,6 +7,7 @@ import { NO_VERIFIED_PRICE_MESSAGE } from "../../tools/price/index.js";
 import { groupsForQuestion, toolByName, toolsFor } from "./catalog.js";
 import { cultivationReply, dedupeSentences, observedWeatherReply, shouldReplaceCultivation, weatherReply } from "./answer-quality.js";
 import { cropAdviceCheck, cropFieldCheck, documentedCropFieldCheck } from "./crop-research.js";
+import { isPriceReasonQuestion, priceMovementSummary, priceMovementTarget, type PriceMovement } from "./price-movement.js";
 import { spokenPriceAnalysis } from "./analysis-answer.js";
 import { applyPriceFocus, priceFollowup, recallFocus, rememberFocus, resolveFocus, type ResolvedFocus } from "./conversation.js";
 import { emitProgress, toolGoal } from "./progress.js";
@@ -181,6 +182,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
   };
   const exact = explicitPriceTarget(input.message, input.screen);
   const followup = priceFollowup(input.message, initial.focus);
+  const priceReason = isPriceReasonQuestion(input.message, Boolean(input.screen?.commodityName || recallFocus(input.sessionId).commodity));
   const cropProblem = input.understanding?.task === "crop_problem" ? input.understanding : undefined;
   const affectedCrop = blank(cropProblem?.crop) || blank(cropProblem?.commodity) || "";
 
@@ -253,6 +255,70 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       if (exact) bag.lane = "deterministic";
       bag.stopReason = options?.length ? "clarification_required" : envelope.status !== "OK" ? "price_data_unavailable" : exact ? "exact_price_resolved" : "price_comparison_resolved";
       bag.route = "compose";
+      return { bag };
+    })
+    .addNode("explain_price_movement", async (state) => {
+      const bag = state.bag;
+      bag.nodeTrace.push("explain_price_movement");
+      const target = priceMovementTarget(input);
+      const t = language === "si" ? {
+        missing: "මේ වෙළඳපොළට සහ දිනයට තහවුරු කළ තොග මිල වාර්තාවක් ලැබුණේ නැහැ.",
+        uncertain: "මේ බෝගයට සහ මේ වෙළඳපොළට අදාළ මිල වෙනසට හේතුව තහවුරු කරන වාර්තාවක් සොයාගත නොහැකි විය.",
+        next: "වෙළඳපොළට පැමිණි තොග ප්‍රමාණය සහ බෝගයේ ශ්‍රේණිය ගැන වෙළඳපොළෙන් විමසන්න. වැඩි මිල දින කිහිපයක් පවතිනවාදැයි ඉදිරි වාර්තාවලින් බලන්න.",
+        attributed: "මූලාශ්‍රයේ සඳහන් හේතුව",
+      } : language === "ta" ? {
+        missing: "இந்தச் சந்தைக்கும் தேதிக்கும் உறுதிப்படுத்தப்பட்ட மொத்த விலைப் பதிவு கிடைக்கவில்லை.",
+        uncertain: "இந்தப் பயிரின் விலை மாற்றத்திற்கான காரணத்தை இந்தச் சந்தையில் உறுதிப்படுத்தும் அறிக்கை கிடைக்கவில்லை.",
+        next: "சந்தைக்கு வந்த சரக்கின் அளவையும் பயிர்த் தரத்தையும் சந்தையில் விசாரிக்கவும். அடுத்த அறிக்கைகளிலும் அதிக விலை தொடர்கிறதா என்று பாருங்கள்.",
+        attributed: "ஆதாரத்தில் குறிப்பிடப்பட்ட காரணம்",
+      } : {
+        missing: "I could not verify a wholesale price for this market and date.",
+        uncertain: "I could not verify a cause for this crop and market in the sources available for that date.",
+        next: "Ask the market about arrivals and grade for the quote, and use the next bulletins to see whether the higher price holds.",
+        attributed: "The source reports this reason",
+      };
+      async function execute(name: string, args: Record<string, unknown>, goal: string) {
+        const id = name;
+        bag.tasks = emitProgress(input.runId, [...bag.tasks, { id, type: name, goal, status: "running" }], "tool.started", { tool: name });
+        const envelope = await deps.tools.call(name, args, {
+          prior: bag.executed, language, budgets: deps.budgets ?? { ...DEFAULT_BUDGETS, maxFetchedSources: 4 },
+          webSearches: 0, fetches: 0,
+        });
+        bag.executed.push({ id, name, args, envelope });
+        bag.toolTrace.push(name);
+        bag.tasks = emitProgress(input.runId, bag.tasks.map((task) => task.id === id ? {
+          ...task, status: envelope.status === "OK" ? "complete" : envelope.status === "NO_DATA" ? "skipped" : "failed",
+        } : task), "tool.completed", { tool: name, status: envelope.status });
+        return envelope;
+      }
+      if (!target.commodity || !target.market) {
+        bag.text = clarifySubject(language);
+        bag.stopReason = "price_subject_required";
+        return { bag };
+      }
+
+      const price = await execute("get_price_movement", target, language === "si" ? "මෑත තොග මිල පරීක්ෂා කරමින්" :
+        language === "ta" ? "சமீப மொத்த விலைகளைப் பார்க்கிறது" : "Checking recent wholesale observations");
+      if (price.status !== "OK" || !isPriceFacts(price.data)) {
+        bag.text = t.missing;
+        bag.stopReason = "price_movement_unavailable";
+        return { bag };
+      }
+
+      const movement = price.data as PriceMovement;
+      bag.focus = { ...bag.focus, commodity: movement.productName, market: movement.marketName, observation: movement };
+      const research = await execute("research_price_drivers", { commodity: movement.productName, market: movement.marketName },
+        language === "si" ? "මිල වෙනස ගැන වාර්තා සොයමින්" : language === "ta" ? "விலை மாற்றம் பற்றிய அறிக்கைகளைத் தேடுகிறது" : "Reading bulletins and checking market reports for a cause");
+      const evidence = research.data as { blocks?: Array<{ text: string; source?: string }> } | undefined;
+      const cause = research.status === "OK" ? evidence?.blocks?.[0] : undefined;
+      bag.text = [
+        priceMovementSummary(movement, language),
+        cause ? `${t.attributed} (${cause.source ?? "HARTI"}). “${cause.text}”` : t.uncertain,
+        ...(!cause ? [t.next] : []),
+      ].join("\n\n");
+      bag.claims = [{ ...priceClaim(movement), matchedEvidenceIds: [`price:${movement.priceRowId}`] }];
+      bag.evidence = bag.executed.flatMap((record) => (record.envelope.evidenceRefs ?? []).map((id) => ({ id, source: record.name, note: record.envelope.status })));
+      bag.stopReason = cause ? "documented_price_driver" : "price_driver_unconfirmed";
       return { bag };
     })
     .addNode("research_crop_problem", async (state) => {
@@ -474,13 +540,13 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       if (!bag.terminal) {
         const used = [...new Set(bag.toolTrace)];
         const asksForDocuments = /document|source|support|bulletin|ලේඛන|ஆவண/i.test(input.message);
-        const spoken = !asksForDocuments && (bag.focus.analysis !== "none" || bag.focus.explicitMarket || bag.focus.cardApplies)
+        const spoken = !priceReason && !asksForDocuments && (bag.focus.analysis !== "none" || bag.focus.explicitMarket || bag.focus.cardApplies)
           ? spokenPriceAnalysis(bag.executed, language)
           : undefined;
         const weatherMissing = bag.executed.some((record) => record.name === "get_weather_data" && record.envelope.status === "UNAVAILABLE");
         const place = locatedName(bag.executed) || blank(input.understanding?.location) || "";
         const evidence = evidenceClips(bag.executed);
-        const grounded = dedupeSentences(bag.text);
+        const grounded = priceReason ? bag.text.trim() : dedupeSentences(bag.text);
         let replacement = spoken;
         if (cropProblem && (bag.executed.at(-1)?.envelope.status !== "OK" || !bag.text.trim() ||
           /^(there is no verified record|මේ ප්‍රශ්නයට තහවුරු වාර්තාවක්|இந்தக் கேள்விக்கு உறுதிப்படுத்தப்பட்ட பதிவு)/i.test(grounded))) {
@@ -511,12 +577,14 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       return { bag };
     })
     .addEdge(START, "prepare_request")
-    .addConditionalEdges("prepare_request", () => (exact || followup ? "deterministic" : cropProblem ? "crop" : "select"), {
+    .addConditionalEdges("prepare_request", () => (priceReason ? "movement" : exact || followup ? "deterministic" : cropProblem ? "crop" : "select"), {
       deterministic: "deterministic_execute",
       select: "select_capabilities",
       crop: "research_crop_problem",
+      movement: "explain_price_movement",
     })
     .addEdge("deterministic_execute", "compose_response")
+    .addEdge("explain_price_movement", "compose_response")
     .addConditionalEdges("research_crop_problem", (state) => state.bag.route, { agent: "agent", compose: "compose_response" })
     .addEdge("select_capabilities", "agent")
     .addConditionalEdges("agent", (state) => state.bag.route, { tools: "execute_tools", verify: "verify" })
@@ -528,13 +596,13 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
   const result = await compiled.invoke({ bag: initial });
   const bag = result.bag;
   const cultivated = input.understanding?.task === "cultivation_recommendation" || input.understanding?.task === "crop_problem" || input.understanding?.task === "weather";
-  const price = bag.executed.find((record) => record.name === "get_current_price" && record.envelope.status === "OK")?.envelope.data;
+  const price = bag.executed.find((record) => (record.name === "get_current_price" || record.name === "get_price_movement") && record.envelope.status === "OK")?.envelope.data;
   rememberFocus(input.sessionId, {
     commodity: cultivated ? undefined : bag.focus.commodity,
     crop: cultivated ? blank(input.understanding?.crop) || blank(input.understanding?.commodity) : undefined,
     market: cultivated ? undefined : bag.focus.market,
     location: locatedName(bag.executed) || blank(input.understanding?.location),
-    task: input.understanding?.task ?? (exact ? "price_lookup" : followup ? "price_comparison" : undefined),
+    task: input.understanding?.task ?? (exact ? "price_lookup" : followup || priceReason ? "price_comparison" : undefined),
     observation: isPriceFacts(price) ? price : undefined,
   });
   const response = bag.terminal ?? AnswerResponseSchema.parse({

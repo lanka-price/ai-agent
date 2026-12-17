@@ -7,6 +7,7 @@ import { LangChainToolChat } from "./chat.js";
 import { priceFollowup, recallFocus, resolveFocus } from "./conversation.js";
 import { runFarmerAgent } from "./graph.js";
 import { productionTools } from "./production-tools.js";
+import { isPriceReasonQuestion } from "./price-movement.js";
 import { explicitPriceTarget, spotCommodity } from "./references.js";
 import type { EvidenceExcerpt, JudgedRelevance, RetrievalNeed } from "./relevance.js";
 import { answerLanguage, FarmerUnderstandingSchema, withSessionLocation, type FarmerUnderstanding } from "./understanding.js";
@@ -129,7 +130,11 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
   let request = scriptLanguage ? { ...input, language: scriptLanguage as "si" | "ta" } : input;
   let judgeEvidence: ReturnType<typeof judgeWith> | undefined;
   const focus = resolveFocus(input.message, input.screen, input.sessionId);
-  if (!explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
+  const priceReason = isPriceReasonQuestion(input.message, Boolean(input.screen?.commodityName || recallFocus(input.sessionId).commodity));
+  if (priceReason && !scriptLanguage && /\b(?:mila|wadi|wedi|ganan)\b/i.test(input.message)) {
+    request = { ...request, language: "si" };
+  }
+  if (!priceReason && !explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
     const fallback = obviousCropProblem(input);
     if (fallback && spotCommodity(input.message) && !/\b(?:price|mila|cost|wholesale|retail)\b|මිල|விலை/i.test(input.message)) {
       request = { ...input, understanding: fallback, language: answerLanguage(fallback, input.language ?? "en") };

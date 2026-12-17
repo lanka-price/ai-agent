@@ -17,13 +17,17 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 export function reportFromRecords(records: ToolExecutionRecord[], limitations: string[]): ReportBlock[] {
   const blocks: ReportBlock[] = [];
   for (const record of records) {
-    if (record.envelope.status !== "OK") continue;
     const data = asRecord(record.envelope.data);
     if (!data) continue;
+    if (record.name === "research_price_drivers" && typeof data.sourceDocumentUrl === "string" &&
+      /^https:\/\//i.test(data.sourceDocumentUrl)) {
+      blocks.push({ type: "evidence", id: record.id, summary: "Official bulletin checked", source: "HARTI", url: data.sourceDocumentUrl });
+    }
+    if (record.envelope.status !== "OK") continue;
     if (typeof data.modalPrice === "number") {
       const unit = typeof data.unit === "string" ? data.unit.replace(/^rs\.?\s*\/?/i, "") || "kg" : "kg";
       const money = `Rs. ${data.modalPrice}/${unit}`;
-      blocks.push({ type: "metric", label: "Current", value: money });
+      blocks.push({ type: "metric", label: record.name === "get_price_movement" ? "Recorded quote" : "Current", value: money });
       if (typeof data.sameMonthMedian === "number") {
         blocks.push({ type: "metric", label: "Historical median", value: `Rs. ${data.sameMonthMedian}/${unit}` });
       }

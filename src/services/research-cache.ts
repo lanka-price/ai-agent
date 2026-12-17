@@ -22,6 +22,8 @@ interface CacheEntry<T> {
 export class ShortLivedCache<T> {
   private readonly store = new Map<string, CacheEntry<T>>();
 
+  constructor(private readonly maxEntries = Infinity) {}
+
   public buildKey(parts: {
     question: string;
     language?: string;
@@ -51,6 +53,11 @@ export class ShortLivedCache<T> {
 
   public set(key: string, value: T, rawQuestion: string): void {
     const ttl = VOLATILE_PATTERN.test(rawQuestion) ? VOLATILE_TTL_MS : DEFAULT_TTL_MS;
+    this.store.delete(key);
+    if (this.store.size >= this.maxEntries) {
+      const oldest = this.store.keys().next();
+      if (!oldest.done) this.store.delete(oldest.value);
+    }
     this.store.set(key, { value, expiresAt: Date.now() + ttl });
   }
 }
