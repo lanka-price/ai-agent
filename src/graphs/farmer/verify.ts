@@ -105,10 +105,12 @@ const mustMatchRecord = (sentence: string): boolean =>
 /**
  * Writes the direct answer back from the kept sentences. A sentence that must match a record and does not
  * is dropped whole: keeping only its supported fragments leaves the farmer with a broken sentence.
+ * `checked` gives the position a sentence had among the sentences that were verified, which is not its own
+ * when the answer repeats a sentence: a repeated sentence is verified once and every copy gets that verdict.
  */
-function keptSummary(sentences: string[], decisions: ClaimDecision[]): string {
+function keptSummary(sentences: string[], decisions: ClaimDecision[], checked: (index: number) => number = (index) => index): string {
   return sentences.filter((sentence, index) => {
-    const related = decisions.filter((decision) => decision.claim.sentenceIndex === index);
+    const related = decisions.filter((decision) => decision.claim.sentenceIndex === checked(index));
     return !related.length || related.every((decision) => decision.verdict === "SUPPORTED") || !mustMatchRecord(sentence);
   }).join(" ").trim();
 }
@@ -318,21 +320,16 @@ export async function groundAnswer(
 }
 
 /**
- * Checks a presented answer line by line so its layout survives. A measured value no tool returned, a
- * product no source named, or a diagnosis stated as certain is removed everywhere. In addition, a sentence
- * that puts a statement on a source is removed when no retrieved record states it. Advice, a restatement of
- * the farmer's situation and a hedged diagnosis stay.
+ * The checks every line of advice gets: a measured value no tool returned, a product no source named, a
+ * diagnosis stated as certain. Advice, a restatement of the farmer's situation and a hedged diagnosis pass.
  */
-export async function groundPresentation(
-  answer: CheckedAnswer,
-  records: ToolExecutionRecord[],
-  language: "en" | "si" | "ta",
-  options: { mentionedCrops?: string[] } = {}
-): Promise<{ answer: CheckedAnswer; limitations: string[]; claims: Claim[]; evidence: Grounding["evidence"]; semantic: Grounding["semantic"] }> {
-  const ctx = factContext(records, options.mentionedCrops);
+export function adviceChecker(records: ToolExecutionRecord[], mentioned: string[] = []): (sentence: string) => Unsupported[] {
+  return adviceProblemsIn(factContext(records, mentioned));
+}
+
+function adviceProblemsIn(ctx: FactContext): (sentence: string) => Unsupported[] {
   const blob = ctx.blob.toLowerCase();
-  const limitations: string[] = [];
-  const adviceProblem = (sentence: string): Unsupported[] => {
+  return (sentence) => {
     const problems = unsupportedIn(sentence, ctx);
     if (DIAGNOSIS_AS_FACT.test(sentence) && DISEASE_WORD.test(sentence)) problems.push("diagnosis");
     // A capitalised word after "spray", "use" or "apply" reads as a product name.
@@ -344,6 +341,71 @@ export async function groundPresentation(
     }
     return problems;
   };
+}
+
+const LIST_LINE = /^\s*(?:[•\-\*·▪]|(\d{1,2})[.)])\s+(.+)$/u;
+const isLabel = (line: string): boolean => [...line].length <= 80 && !/[.!?…।।]\s*$/u.test(line);
+
+/** A plain-text answer as it was written, in order: paragraphs, and lists under the heading they follow. */
+type PlainLine = { text: string; /** The model numbered this line itself: the order matters and the number is kept. */ numbered: boolean };
+type PlainBlock = { kind: "paragraph"; line: string } | { kind: "list"; title: string; lines: PlainLine[] };
+function plainBlocks(draft: string): PlainBlock[] {
+  const lines = draft.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const blocks: PlainBlock[] = [];
+  lines.forEach((line, index) => {
+    const item = LIST_LINE.exec(line);
+    if (item) {
+      const line = { text: item[2].trim(), numbered: item[1] !== undefined };
+      const last = blocks.at(-1);
+      if (last?.kind === "list") last.lines.push(line);
+      else blocks.push({ kind: "list", title: "", lines: [line] });
+      return;
+    }
+    if (lines[index + 1] && LIST_LINE.test(lines[index + 1]) && isLabel(line)) {
+      blocks.push({ kind: "list", title: line, lines: [] });
+      return;
+    }
+    blocks.push({ kind: "paragraph", line });
+  });
+  return blocks;
+}
+
+/** A list as the model marked it: numbered lines in order, the rest with a bullet. */
+function plainList(list: { lines: PlainLine[] }): string[] {
+  let step = 0;
+  return list.lines.map((line) => (line.numbered ? `${(step += 1)}. ${line.text}` : `• ${line.text}`));
+}
+
+const UNWRITTEN = {
+  en: "I found official notes on this, but I could not confirm the wording of the advice, so I have not written it out. Try asking again, or take the official notes to your Agriculture Instructor.",
+  si: "මේ ගැන නිල සටහන් හම්බ වුණා, නමුත් උපදෙස් හරියටම තහවුරු කරගන්න නොහැකි වුණා. ඒ නිසා උපදෙස් ලියලා නැහැ. නැවත අහලා බලන්න, නැත්නම් නිල සටහන් ගෙන කෘෂිකර්ම උපදේශක හම්බවෙන්න.",
+  ta: "இதைப் பற்றிய அதிகாரப்பூர்வ குறிப்புகள் கிடைத்தன, ஆனால் ஆலோசனையின் வார்த்தைகளை உறுதிப்படுத்த முடியவில்லை. எனவே ஆலோசனை எழுதவில்லை. மீண்டும் கேளுங்கள், அல்லது அதிகாரப்பூர்வ குறிப்புகளுடன் உங்கள் வேளாண்மை ஆலோசகரைச் சந்திக்கவும்.",
+} as const;
+
+/**
+ * What the farmer reads when the checks removed the whole answer. It says plainly that official notes
+ * exist when they do; saying "no record" next to two source cards would not be true.
+ */
+export function unwrittenAnswer(language: "en" | "si" | "ta", records: ToolExecutionRecord[]): string {
+  const found = records.some((record) => record.envelope.status === "OK" && record.name !== "analyze_photo");
+  return found ? UNWRITTEN[language] : NO_RECORD[language];
+}
+
+/**
+ * Checks a presented answer line by line so its layout survives. A measured value no tool returned, a
+ * product no source named, or a diagnosis stated as certain is removed everywhere. In addition, a sentence
+ * that puts a statement on a source is removed when no retrieved record states it. Advice, a restatement of
+ * the farmer's situation and a hedged diagnosis stay.
+ */
+export async function groundPresentation(
+  answer: CheckedAnswer,
+  records: ToolExecutionRecord[],
+  language: "en" | "si" | "ta",
+  options: { mentionedCrops?: string[] } = {}
+): Promise<{ answer: CheckedAnswer; limitations: string[]; claims: Claim[]; evidence: Grounding["evidence"]; semantic: Grounding["semantic"] }> {
+  const limitations: string[] = [];
+  const ctx = factContext(records, options.mentionedCrops);
+  const adviceProblem = adviceProblemsIn(ctx);
 
   // The direct answer gets every check a step gets; a sentence that puts something on a source must also match it.
   const asked = answer.summary.flatMap((line) => sentences(line)).filter((sentence) => {
@@ -351,15 +413,18 @@ export async function groundPresentation(
     problems.forEach((problem) => limitations.push(note(language, NOTE_FOR[problem])));
     return problems.length === 0;
   });
+  // Each different sentence is verified once however often the answer repeats it.
+  const distinct = [...new Set(asked)];
+  const positionOf = (index: number): number => distinct.indexOf(asked[index]);
   const strict = entailmentUpgrade(records);
   const upgrade = async (claim: AtomicClaim, allUnits: EvidenceUnit[], decision: ClaimDecision): Promise<ClaimDecision> =>
-    mustMatchRecord(asked[claim.sentenceIndex] ?? "") ? strict(claim, allUnits, decision) : decision;
+    mustMatchRecord(distinct[claim.sentenceIndex] ?? "") ? strict(claim, allUnits, decision) : decision;
   resetSemanticUsage();
-  const atomic = asked.length ? await verifyAtomicClaims(asked.join(" "), unitsFromRecords(records), upgrade) : { decisions: [], dropped: 0 };
-  if (atomic.decisions.some((decision) => decision.verdict !== "SUPPORTED" && mustMatchRecord(asked[decision.claim.sentenceIndex] ?? ""))) {
+  const atomic = distinct.length ? await verifyAtomicClaims(distinct.join(" "), unitsFromRecords(records), upgrade) : { decisions: [], dropped: 0 };
+  if (atomic.decisions.some((decision) => decision.verdict !== "SUPPORTED" && mustMatchRecord(distinct[decision.claim.sentenceIndex] ?? ""))) {
     limitations.push(note(language, "relation"));
   }
-  const direct = keptSummary(asked, atomic.decisions);
+  const direct = keptSummary(asked, atomic.decisions, positionOf);
   const summary = direct ? [direct] : [];
 
   const sections = answer.sections.map((section) => ({
@@ -387,7 +452,7 @@ export async function groundPresentation(
     limitations.push(weatherNote(language));
   }
   for (const line of documentLimitations(records, language)) limitations.push(line);
-  if (!text) limitations.push(NO_RECORD[language]);
+  // An empty answer is replaced by one sentence in the response; it is not repeated as a note.
   const claims = official && text.includes(String(official.modalPrice)) ? [priceClaim(official)] : [];
   const evidence = records.flatMap((record) => (record.envelope.evidenceRefs ?? []).map((id) => ({
     id,
@@ -398,8 +463,10 @@ export async function groundPresentation(
 }
 
 /**
- * A plain-text answer to a research question, checked like a presented one. Advice stays. A sentence about
- * a source, a place and a zone, a cause, or a named product is removed when no retrieved record states it.
+ * A plain-text answer to a research question, checked like a presented one and kept in the order it was
+ * written. A paragraph is held to what a retrieved record states: a sentence about a source, a place and a
+ * zone, a cause, or a named product is removed when no record states it. A line of a list gets the advice
+ * checks alone, the same as under a heading in a structured answer, so a list of steps survives.
  */
 export async function groundResearchText(
   draft: string,
@@ -407,11 +474,47 @@ export async function groundResearchText(
   language: "en" | "si" | "ta",
   options: { mentionedCrops?: string[] } = {}
 ): Promise<Grounding> {
+  const blocks = plainBlocks(draft);
+  const limitations: string[] = [];
+  const adviceProblem = adviceChecker(records, options.mentionedCrops);
+  const lists = blocks.map((block) => {
+    if (block.kind !== "list") return undefined;
+    const lines = block.lines.flatMap((line) => {
+      const kept = sentences(line.text).filter((sentence) => {
+        const problems = adviceProblem(sentence);
+        problems.forEach((problem) => limitations.push(note(language, NOTE_FOR[problem])));
+        return problems.length === 0;
+      });
+      // When a line loses a sentence, what is left is still the same step or point.
+      return kept.length ? [{ text: kept.join(" "), numbered: line.numbered }] : [];
+    });
+    return lines.length ? { title: block.title, lines } : undefined;
+  });
   const result = await groundPresentation(
-    { summary: draft.split(/\n+/).map((line) => line.trim()).filter(Boolean), sections: [], metrics: [], images: [], limitations: [] },
+    {
+      summary: blocks.flatMap((block) => (block.kind === "paragraph" ? [block.line] : [])),
+      sections: [], metrics: [], images: [], limitations: [],
+    },
     records, language, options,
   );
-  let text = answerText(result.answer);
+  // The kept sentences of the paragraphs go back where they were written.
+  const kept = sentences(result.answer.summary[0] ?? "");
+  let at = 0;
+  const out: string[] = [];
+  blocks.forEach((block, index) => {
+    if (block.kind === "paragraph") {
+      const mine = sentences(block.line).filter((sentence) => {
+        if (kept[at] !== sentence) return false;
+        at += 1;
+        return true;
+      });
+      if (mine.length) out.push(...(blocks[index - 1]?.kind === "list" ? [""] : []), mine.join(" "));
+      return;
+    }
+    const list = lists[index];
+    if (list) out.push("", ...(list.title ? [list.title] : []), ...plainList(list));
+  });
+  let text = out.join("\n").trim();
   const weatherMissing = records.some((record) => record.name === "get_weather_data" && record.envelope.status === "UNAVAILABLE");
   if (weatherMissing && !/unavailable|නොමැත|கிடைக்கவில்லை/i.test(text)) {
     text = `${text} ${weatherNote(language)}`.trim();
@@ -420,8 +523,8 @@ export async function groundResearchText(
     if (!text.includes(line)) text = `${text} ${line}`.trim();
   }
   return {
-    text: text || NO_RECORD[language],
-    limitations: result.limitations,
+    text: text || unwrittenAnswer(language, records),
+    limitations: [...new Set([...result.limitations, ...limitations])],
     claims: result.claims,
     evidence: result.evidence,
     semantic: result.semantic,

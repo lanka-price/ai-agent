@@ -23,7 +23,7 @@ import {
   answersPendingQuestion, isShortMessage, keepCase, noteAnswer, noteFarmer, noteFindings, noteQuestion, openCase, recallCase,
   MAX_CASE_QUESTIONS, type CaseFinding, type ResearchCase,
 } from "./research-case.js";
-import { budgetLimitation, cropsIn, groundAnswer, groundPresentation, groundResearchText, isRemovalNote, NO_RECORD } from "./verify.js";
+import { budgetLimitation, cropsIn, groundAnswer, groundPresentation, groundResearchText, isRemovalNote, unwrittenAnswer } from "./verify.js";
 import { logger } from "../../observability/logger.js";
 import {
   CAPABILITY_GROUPS,
@@ -57,6 +57,8 @@ interface RunBag {
   asked?: AskFarmer;
   /** The answer the model presented, then the same answer after checking. */
   presented?: CheckedAnswer;
+  /** Set once a reply that arrived empty has been asked for again. */
+  nudged?: boolean;
   claims: FarmerOutput["claims"];
   evidence: Array<{ id: string; source?: string; note: string }>;
   iteration: number;
@@ -206,19 +208,18 @@ function intentFor(bag: RunBag): Intent {
 }
 
 /**
- * One last decision when the research budget is spent: the model is offered present_answer alone and writes
- * the answer from the records already retrieved. A model that cannot finish leaves the records and the note.
+ * One more decision with present_answer alone: either the research budget is spent, or the model has just
+ * written the answer as a message and is asked to put the same answer into the tool. A model that cannot
+ * do it leaves the records (and, for a written answer, its text) as they are.
  */
-async function presentWhatWasFound(bag: RunBag, deps: FarmerDeps): Promise<void> {
+async function presentWhatWasFound(bag: RunBag, deps: FarmerDeps, instruction: string): Promise<void> {
   const present = toolByName("present_answer");
   if (!present || !deps.chat) return;
   try {
     const decision = await deps.chat.decide({
-      messages: [
-        ...foldOldToolMessages(bag.messages),
-        { role: "user", content: "That is all the research for this answer. Call present_answer now with what you have, and say in the limitations what you could not confirm." },
-      ],
+      messages: [...foldOldToolMessages(bag.messages), { role: "user", content: instruction }],
       tools: [present],
+      requestId: bag.requestId,
     });
     const inputTokens = decision.inputTokens ?? Math.ceil(JSON.stringify(bag.messages).length / 4);
     const outputTokens = decision.outputTokens ?? Math.ceil((decision.text.length + JSON.stringify(decision.toolCalls)).length / 4);
@@ -453,7 +454,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         bag.limitations.push(budgetLimitation(language));
         bag.stopReason = "budget_exhausted";
         // The research is over; the farmer still gets an answer from what was found.
-        if (bag.executed.length) await presentWhatWasFound(bag, deps);
+        if (bag.executed.length) await presentWhatWasFound(bag, deps, "That is all the research for this answer. Call present_answer now with what you have, and say in the limitations what you could not confirm.");
         bag.route = "verify";
         return { bag };
       }
@@ -466,7 +467,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       bag.iteration += 1;
       let decision;
       try {
-        decision = await deps.chat.decide({ messages: bag.messages, tools: visible });
+        decision = await deps.chat.decide({ messages: bag.messages, tools: visible, requestId: bag.requestId });
       } catch (error) {
         if (bag.executed.length === 0) throw error;
         bag.limitations.push(budgetLimitation(language));
@@ -485,8 +486,23 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       bag.messages = [...bag.messages, { role: "assistant", content: decision.text, toolCalls: decision.toolCalls }];
       bag.text = decision.text;
       if (!decision.toolCalls.length && !priceTask) logger.debug({ requestId: bag.requestId, tools: bag.toolTrace, text: decision.text.slice(0, 2000) }, "Model answered in text after research");
+      // A reply that arrived empty, without text or a call, would end as an empty answer. It is asked for once more.
+      if (!decision.toolCalls.length && !decision.text.trim() && !bag.nudged && visible.some((tool) => tool.name === "present_answer") && ranThisTurn(bag) > (input.photo ? 1 : 0)) {
+        bag.nudged = true;
+        bag.messages = [...bag.messages, { role: "user", content: "Your last reply arrived empty. Call present_answer now with the answer: the direct answer in summary, each list under a heading in sections, up to four facts as metrics, the pictures that came from tool results, and what is not confirmed in limitations." }];
+        bag.route = "agent";
+        return { bag };
+      }
       bag.route = decision.toolCalls.length ? "tools" : "verify";
-      if (!decision.toolCalls.length) bag.stopReason = "model_answer_ready";
+      if (!decision.toolCalls.length) {
+        bag.stopReason = "model_answer_ready";
+        // An answer written as a message is asked for once more in the tool, which gives it headings,
+        // numbered steps, tiles and pictures. A short message may be a question to the farmer and is left alone.
+        if (decision.text.trim().length >= 240 && ranThisTurn(bag) > (input.photo ? 1 : 0) && now() - bag.started < budgets.maxRuntimeMs) {
+          await presentWhatWasFound(bag, deps, "Put the answer you just wrote into present_answer without changing what it says: the direct answer in summary, each list under a heading in sections (kind steps when the order matters), up to four facts as metrics, the pictures that came from tool results, and what is not confirmed in limitations. Call present_answer and write nothing else.");
+          if (bag.presented) bag.stopReason = "answer_presented";
+        }
+      }
       return { bag };
     })
     .addNode("execute_tools", async (state) => {
@@ -549,7 +565,16 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           envelope = { status: "ERROR" as const, warnings: ["Source reading budget is used up."], meta: { tool: call.name, latencyMs: 0 } };
         } else {
           if (!parsedArgs) {
-            envelope = { status: "ERROR" as const, warnings: parsed && !parsed.success ? parsed.error.issues.map((issue) => issue.message).slice(0, 4) : [], nextActions: ["call the tool again with valid arguments"], meta: { tool: call.name, latencyMs: 0 } };
+            // A call marked incomplete arrived cut off at the model's length limit; its arguments were unusable.
+            const incomplete = call.id.startsWith("incomplete_");
+            envelope = {
+              status: "ERROR" as const,
+              warnings: incomplete
+                ? ["The answer was too long to send in one piece and arrived incomplete. Call the tool again with a shorter answer: at most four sections of at most six short lines."]
+                : parsed && !parsed.success ? parsed.error.issues.map((issue) => issue.message).slice(0, 4) : [],
+              nextActions: [incomplete ? "call the tool again with a shorter answer" : "call the tool again with valid arguments"],
+              meta: { tool: call.name, latencyMs: 0 },
+            };
           } else if (call.name === "ask_farmer") {
             // Not a data tool: the turn ends with the model's own question and the case waits for the reply.
             const asked = parsedArgs as AskFarmer;
@@ -659,7 +684,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       const bag = state.bag;
       bag.nodeTrace = [...bag.nodeTrace, "compose_response"];
       if (!bag.terminal && bag.presented) {
-        const text = answerText(bag.presented) || NO_RECORD[language];
+        const text = answerText(bag.presented) || unwrittenAnswer(language, bag.executed);
         const sprayNote = pesticideNote(text, language);
         // What the model could not confirm comes first; everything the checks removed is one line at the end.
         const removed = bag.limitations.filter(isRemovalNote).length;
@@ -729,7 +754,8 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     .addEdge("deterministic_execute", "compose_response")
     .addEdge("explain_price_movement", "compose_response")
     .addEdge("select_capabilities", "agent")
-    .addConditionalEdges("agent", (state) => state.bag.route, { tools: "execute_tools", verify: "verify" })
+    // "agent" sends the model back to itself once when a reply arrived empty and it is asked again.
+    .addConditionalEdges("agent", (state) => state.bag.route, { tools: "execute_tools", verify: "verify", agent: "agent" })
     .addConditionalEdges("execute_tools", (state) => state.bag.route, { agent: "agent", compose: "compose_response", verify: "verify" })
     .addEdge("verify", "compose_response")
     .addEdge("compose_response", END);

@@ -155,7 +155,7 @@ export interface ModelDecision {
 }
 
 export interface ToolCallingChat {
-  decide(input: { messages: FarmerMessage[]; tools: FarmerToolSpec[] }): Promise<ModelDecision>;
+  decide(input: { messages: FarmerMessage[]; tools: FarmerToolSpec[]; requestId?: string }): Promise<ModelDecision>;
 }
 
 export interface FarmerToolSpec {

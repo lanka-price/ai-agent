@@ -127,7 +127,7 @@ export function checkedAnswer(answer: PresentedAnswer, records: ToolExecutionRec
 }
 
 /** The lines under a heading: a bullet before each point, or the step number when the order matters. */
-function sectionLines(section: CheckedAnswer["sections"][number]): string[] {
+export function sectionLines(section: CheckedAnswer["sections"][number]): string[] {
   if (section.kind !== "steps") return section.lines.map((line) => (BULLET.test(line) ? line : `• ${line}`));
   return section.lines.map((line, index) => `${index + 1}. ${line.replace(BULLET, "").trim()}`);
 }

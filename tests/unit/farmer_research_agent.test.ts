@@ -6,6 +6,7 @@ import {
   answersPendingQuestion, clearCasesForTests, MAX_CASE_QUESTIONS, noteFarmer, noteQuestion, openCase, recallCase,
 } from "../../src/graphs/farmer/research-case.js";
 import { answerText, checkedAnswer, imageUrlsIn, removedStatementsNote } from "../../src/graphs/farmer/presentation.js";
+import { groundResearchText, unwrittenAnswer } from "../../src/graphs/farmer/verify.js";
 import { reportFromRecords } from "../../src/graphs/farmer/report.js";
 import { clearConversationForTests } from "../../src/graphs/farmer/conversation.js";
 import { LangChainStructuredModelProvider } from "../../src/models/providers/base.js";
@@ -845,5 +846,180 @@ describe("photo check in the research agent", () => {
 
     expect(result.response.type).toBe("answer");
     expect(recallCase("runtime-photo-fallback")?.understanding).toMatchObject({ task: "crop_problem", crop: "Tomato" });
+  });
+});
+
+describe("an answer the model writes as plain text", () => {
+  const entry = {
+    id: "entry", name: "read_crop_guide", args: { crop: "tomato", section: 0 },
+    envelope: ok("read_crop_guide", { section: { index: 0, title: "TYLCV", lines: ["Upward curling of leaves.", "Spread by whiteflies."], images: [] } }, ["guide:tomato:0"]),
+  };
+  const problem = {
+    task: "crop_problem" as const, userLanguage: "en" as const, outputLanguage: "en" as const, commodity: "", market: "", location: "",
+    crop: "Tomato", temporalKind: "current" as const, informationNeeds: ["tomato leaf curl"], cardRelevant: false, clearEnough: true,
+  };
+
+  it("is checked line by line and kept in the order it was written: paragraphs against the records, list lines as advice", async () => {
+    const grounded = await groundResearchText([
+      "Your tomato leaves are curling. According to the guide, the plant will die within a week.",
+      "",
+      "What to do now",
+      "1. Pull out badly affected plants.",
+      "• Spray Ridomil 2 g per litre.",
+      "- Keep the field free of weeds.",
+      "",
+      "If you tell me the growth stage, I can narrow it down.",
+    ].join("\n"), [entry], "en", { mentionedCrops: ["tomato"] });
+
+    expect(grounded.text).toBe([
+      "Your tomato leaves are curling.",
+      "",
+      "What to do now",
+      "1. Pull out badly affected plants.",
+      "• Keep the field free of weeds.",
+      "",
+      "If you tell me the growth stage, I can narrow it down.",
+    ].join("\n"));
+    expect(grounded.limitations).toEqual(expect.arrayContaining([
+      expect.stringContaining("single record"),
+      expect.stringContaining("chemical dose"),
+    ]));
+  });
+
+  it("says that official notes exist when everything was removed next to them", () => {
+    expect(unwrittenAnswer("en", [entry])).toMatch(/I found official notes on this/);
+    expect(unwrittenAnswer("en", [])).toBe("There is no verified record here for that part of the question.");
+    expect(unwrittenAnswer("si", [entry])).toMatch(/නිල සටහන්/);
+    expect(unwrittenAnswer("ta", [entry])).toMatch(/அதிகாரப்பூர்வ/);
+  });
+
+  it("is asked for once more through present_answer, so it arrives with headings, steps and pictures", async () => {
+    const written = "Your tomato leaves are curling because of a virus. Pull out the badly affected plants and keep the field free of weeds. ".repeat(3);
+    const prompts: string[] = [];
+    const output = await runFarmerAgent(
+      { message: "My tomato leaves are curling. What should I do?", language: "en", sessionId: "case-written", understanding: problem },
+      {
+        chat: chatOf(async ({ messages, tools }) => {
+          if (!messages.some((message) => message.role === "tool")) {
+            return { text: "", toolCalls: [{ id: "entry", name: "read_crop_guide", args: { crop: "tomato", section: 0 } }] };
+          }
+          if (tools.length === 1 && tools[0].name === "present_answer") {
+            prompts.push(messages.at(-1)?.content as string);
+            return { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
+              summary: "Your tomato leaves are curling.",
+              sections: [{ title: "What to do now", kind: "steps", lines: ["Pull out badly affected plants.", "Keep the field free of weeds."] }],
+              metrics: [{ label: "Crop", value: "Tomato" }], images: [{ url: photo, caption: "Upward curling." }], limitations: [],
+            } }] };
+          }
+          return { text: written, toolCalls: [] };
+        }),
+        tools: toolsOf(async (name) => ok(name, { cropKey: "tomato", language: "en", source: "Department of Agriculture, Sri Lanka", url: enPage,
+          section: { index: 0, title: "TYLCV", lines: ["Upward curling of leaves.", "Spread by whiteflies."], images: [photo] } }, ["guide:tomato:0"])),
+      },
+    );
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Put the answer you just wrote into present_answer");
+    expect(output.execution.stopReason).toBe("answer_presented");
+    if (output.response.type === "answer") {
+      expect(output.response.content).toContain("What to do now\n1. Pull out badly affected plants.\n2. Keep the field free of weeds.");
+      expect(output.response.report).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "image", url: photo }),
+        expect.objectContaining({ type: "metric", label: "Crop", value: "Tomato" }),
+      ]));
+    }
+  });
+
+  it("is used as checked text when the model will not use the tool", async () => {
+    const written = "Your tomato leaves are curling. According to the guide, the plant will die within a week. Keep the field free of weeds. ".repeat(3);
+    const output = await runFarmerAgent(
+      { message: "My tomato leaves are curling. What should I do?", language: "en", sessionId: "case-written-twice", understanding: problem },
+      {
+        chat: chatOf(async ({ messages }) => (messages.some((message) => message.role === "tool") ? { text: written, toolCalls: [] } : { text: "", toolCalls: [{ id: "entry", name: "read_crop_guide", args: { crop: "tomato", section: 0 } }] })),
+        tools: toolsOf(async (name) => ok(name, { section: { index: 0, title: "TYLCV", lines: ["Upward curling of leaves."], images: [] } })),
+      },
+    );
+
+    expect(output.execution.stopReason).toBe("model_answer_ready");
+    if (output.response.type === "answer") {
+      expect(output.response.content).toContain("Your tomato leaves are curling. Keep the field free of weeds.");
+      // Every copy of the unsupported sentence goes, not only the first one the checks examined.
+      expect(output.response.content).not.toContain("die within a week");
+      expect(output.response.content).not.toContain("no verified record");
+    }
+  });
+
+  it("is asked for again when a reply arrives with neither text nor a tool call", async () => {
+    const nudges: string[] = [];
+    const output = await runFarmerAgent(
+      { message: "My tomato leaves are curling. What should I do?", language: "en", sessionId: "case-empty", understanding: problem },
+      {
+        chat: chatOf(async ({ messages }) => {
+          if (!messages.some((message) => message.role === "tool")) {
+            return { text: "", toolCalls: [{ id: "entry", name: "read_crop_guide", args: { crop: "tomato", section: 0 } }] };
+          }
+          if (messages.at(-1)?.role === "user") {
+            nudges.push(messages.at(-1)?.content as string);
+            return { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
+              summary: "Your tomato leaves are curling.", sections: [{ title: "What to do now", lines: ["Keep the field free of weeds."] }], metrics: [], images: [], limitations: [],
+            } }] };
+          }
+          return { text: "", toolCalls: [] };
+        }),
+        tools: toolsOf(async (name) => ok(name, { section: { index: 0, title: "TYLCV", lines: ["Upward curling of leaves."], images: [] } })),
+      },
+    );
+
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0]).toContain("arrived empty");
+    expect(output.execution.stopReason).toBe("answer_presented");
+    if (output.response.type === "answer") expect(output.response.content).toContain("• Keep the field free of weeds.");
+  });
+
+  it("tells the model to send a shorter answer when its call arrived cut off", async () => {
+    const replies: string[] = [];
+    const output = await runFarmerAgent(
+      { message: "My tomato leaves are curling. What should I do?", language: "en", sessionId: "case-cut", understanding: problem },
+      {
+        chat: chatOf(async ({ messages }) => {
+          if (!messages.some((message) => message.role === "tool")) {
+            return { text: "", toolCalls: [{ id: "cut", name: "read_crop_guide", args: { crop: "tomato", section: 0 } }] };
+          }
+          const last = messages.at(-1);
+          if (last?.role === "tool" && last.name === "present_answer") {
+            replies.push(last.content);
+            return { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
+              summary: "Your tomato leaves are curling.", sections: [{ title: "What to do now", lines: ["Keep the field free of weeds."] }], metrics: [], images: [], limitations: [],
+            } }] };
+          }
+          return { text: "", toolCalls: [{ id: "incomplete_0_present_answer", name: "present_answer", args: {} }] };
+        }),
+        tools: toolsOf(async (name) => ok(name, { section: { index: 0, title: "TYLCV", lines: ["Upward curling of leaves."], images: [] } })),
+      },
+    );
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("too long to send in one piece");
+    expect(output.execution.stopReason).toBe("answer_presented");
+  });
+
+  it("leaves a short message alone: it may be a question for the farmer", async () => {
+    const calls: string[] = [];
+    const output = await runFarmerAgent(
+      { message: "My leaves are curling. What should I do?", language: "en", sessionId: "case-short", understanding: { ...problem, crop: "", clearEnough: false } },
+      {
+        chat: chatOf(async ({ messages }) => {
+          if (!messages.some((message) => message.role === "tool")) {
+            return { text: "", toolCalls: [{ id: "list", name: "read_crop_guide", args: { crop: "tomato" } }] };
+          }
+          calls.push("text");
+          return { text: "Which crop is it, and how many plants are affected?", toolCalls: [] };
+        }),
+        tools: toolsOf(async (name) => ok(name, { sections: [] })),
+      },
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(output.response.type).toBe("answer");
   });
 });
