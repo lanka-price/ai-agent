@@ -63,6 +63,14 @@ export interface ScreenContext {
   candidateMarketNames?: string[];
 }
 
+/** What the automatic photo check saw in a photo the farmer sent. Observations, never a diagnosis. */
+export interface PhotoObservation {
+  findings: { category: string; name: string; confidence: number; visible_evidence: string[] }[];
+  imageQualityNote: string;
+  /** The crop the farmer named for the photo, when the app or the farmer gave one. */
+  crop?: string;
+}
+
 export interface FarmerInput {
   message: string;
   language?: "en" | "si" | "ta";
@@ -70,6 +78,26 @@ export interface FarmerInput {
   sessionId?: string;
   screen?: ScreenContext;
   understanding?: import("./understanding.js").FarmerUnderstanding;
+  photo?: PhotoObservation;
+}
+
+/** The photo check as one record of the run, so its findings count as something the farmer reported seeing. */
+export function photoRecord(photo: PhotoObservation): ToolExecutionRecord {
+  return {
+    id: "photo:analysis",
+    name: "analyze_photo",
+    args: {},
+    envelope: {
+      status: "OK",
+      data: {
+        source: "Photo check (not a diagnosis)",
+        imageQualityNote: photo.imageQualityNote,
+        findings: photo.findings.map((finding) => ({ name: finding.name, category: finding.category, confidence: finding.confidence, visible_evidence: finding.visible_evidence })),
+      },
+      evidenceRefs: ["photo:analysis"],
+      meta: { tool: "analyze_photo", latencyMs: 0, cacheHit: true },
+    },
+  };
 }
 
 export interface TokenUsage {

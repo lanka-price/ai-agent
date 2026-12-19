@@ -177,6 +177,26 @@ export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
     }));
   }
 
+  if (record.name === "analyze_photo") {
+    // What the photo check saw, one unit per visible sign. It is something the farmer reported seeing, not a sourced fact.
+    const findings = Array.isArray(data.findings) ? data.findings : [];
+    return findings.slice(0, 5).flatMap((item, index) => {
+      const finding = asRecord(item);
+      const name = String(finding?.name ?? "");
+      const seen = Array.isArray(finding?.visible_evidence) ? finding.visible_evidence.filter((line): line is string => typeof line === "string" && line.trim().length > 0) : [];
+      return (seen.length ? seen.map((line) => `${name}: ${line}`) : [name]).filter((text) => text.trim()).map((text, at) => ({
+        id: `${record.id}:${index}:${at}`,
+        tool: record.name,
+        text,
+        entities: [],
+        dimensions: dimensionsForText(text),
+        geographicScope: [],
+        authorityDomains: ["photo_observation"],
+        source: "Photo check",
+      }));
+    });
+  }
+
   if (Array.isArray(data.blocks)) return blockUnits(record, data.blocks);
   if (Array.isArray(data.pages)) {
     return data.pages.slice(0, 4).map((item, index) => {
@@ -313,6 +333,8 @@ export function foldToolContent(content: string): string {
         section?: { index?: number; title?: string; lines?: unknown[]; images?: string[] };
         harvest?: { lines?: unknown[] };
         sections?: Array<{ index?: number; title?: string }>;
+        findings?: Array<{ name?: string; category?: string; confidence?: number; visible_evidence?: string[] }>;
+        imageQualityNote?: string;
       };
     };
     const data = parsed.data ?? {};
@@ -328,6 +350,8 @@ export function foldToolContent(content: string): string {
       },
     } : Array.isArray(data.harvest?.lines) ? { harvest: { lines: data.harvest.lines.slice(0, 4).map((line) => semanticSummary(String(line ?? ""))) } } : {};
     const entries = Array.isArray(data.sections) ? { sections: data.sections.map((section) => ({ index: section.index, title: section.title })) } : {};
+    // The photo check stays with the case: what it saw is what the farmer reported seeing.
+    const photo = Array.isArray(data.findings) ? { imageQualityNote: data.imageQualityNote, findings: data.findings.slice(0, 5) } : {};
     return JSON.stringify({
       status: parsed.status,
       meta: parsed.meta,
@@ -340,6 +364,7 @@ export function foldToolContent(content: string): string {
         location: data.location,
         ...entry,
         ...entries,
+        ...photo,
       },
       facts,
       titles,

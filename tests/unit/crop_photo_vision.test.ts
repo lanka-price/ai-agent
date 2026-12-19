@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CropPhotoRequestSchema, parseModelOutput, sniffImageMime } from "../../src/vision/crop-photo.js";
+import { CropPhotoRequestSchema, parseModelOutput, photoObservation, sniffImageMime, type CropPhotoAnalysis } from "../../src/vision/crop-photo.js";
 
 const validOutput = {
   is_plant_photo: true,
@@ -25,9 +25,36 @@ describe("crop photo vision: image validation", () => {
     expect(sniffImageMime(Buffer.from("<html>not an image</html>", "ascii"))).toBeNull();
   });
 
+  it("keeps the photo check alone unless the app asks for research, and takes the session and stream to continue it", () => {
+    const photo = { imageBase64: "A".repeat(200), mimeType: "image/jpeg" };
+    expect(CropPhotoRequestSchema.parse(photo)).toMatchObject({ research: false, language: "en" });
+    expect(CropPhotoRequestSchema.safeParse({ ...photo, runId: "run_abc123", sessionId: "sess_12345678", research: true }).success).toBe(true);
+    expect(CropPhotoRequestSchema.safeParse({ ...photo, runId: "../../etc" }).success).toBe(false);
+    expect(CropPhotoRequestSchema.safeParse({ ...photo, sessionId: "x" }).success).toBe(false);
+  });
+
   it("rejects unsupported declared MIME types at the request schema", () => {
     const parsed = CropPhotoRequestSchema.safeParse({ imageBase64: "A".repeat(200), mimeType: "application/pdf" });
     expect(parsed.success).toBe(false);
+  });
+});
+
+describe("crop photo vision: research agent handover", () => {
+  it("passes what the photo check saw to the research agent without the advice it wrote", () => {
+    const analysis: CropPhotoAnalysis = {
+      classificationSource: "vision_model_unverified", model: "deepseek-flash", isPlantPhoto: true,
+      findings: [{ category: "fungal_disease", name: "Stem lesion", confidence: 0.55, visible_evidence: ["Dark brown lesion on the main stem"] }],
+      imageQualityNote: "Blurry.", overallUrgency: "act_within_week", safeImmediateActions: ["Inspect the stem."], needsExpertVisit: true,
+      officialGuidance: [], guidanceStatus: "no_relevant_official_guidance", disclaimer: "Not a diagnosis.", clarificationQuestions: [],
+    };
+    const observation = photoObservation(analysis);
+    expect(observation).toEqual({
+      findings: [{ category: "fungal_disease", name: "Stem lesion", confidence: 0.55, visible_evidence: ["Dark brown lesion on the main stem"] }],
+      imageQualityNote: "Blurry.",
+    });
+    // The agent's copy is its own: a later change to the analysis does not change what the case remembers.
+    analysis.findings[0].visible_evidence.push("changed later");
+    expect(observation.findings[0].visible_evidence).toEqual(["Dark brown lesion on the main stem"]);
   });
 });
 

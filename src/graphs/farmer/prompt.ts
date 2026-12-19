@@ -2,7 +2,7 @@ import type { ResearchCase } from "./research-case.js";
 import { transcript } from "./research-case.js";
 import { priceAnalysisKind, resolveFocus } from "./conversation.js";
 import { blank, cardIsSubject } from "./understanding.js";
-import type { FarmerInput } from "./types.js";
+import type { FarmerInput, PhotoObservation } from "./types.js";
 
 /**
  * The research agent's standing instructions. It decides at every step whether to ask the farmer, call a
@@ -24,6 +24,7 @@ RULES FOR THE ANSWER
 - When no source covers the question, for example what to do after a flood, give widely accepted farming practice and say in the limitations that it is general advice and not from a Sri Lankan source. Point the farmer to the local Agriculture Instructor, the Agrarian Services Centre, and for disaster help to the Disaster Management Centre hotline 117.
 - Say what is not confirmed. Two events in two records are not a cause.
 - Show a picture only when its address came from a tool result and it helps the farmer recognise something. An image is not a diagnosis. Never describe a picture you did not retrieve.
+- When the conversation includes a photo check, its findings are symptoms the farmer reports seeing and nothing more. Name a pest or disease from a photo only as one possible cause beside the others that look alike, say what to check to tell them apart, show the official guide photo of each possible cause so the farmer can compare, and say in the limitations that the photo check is not a diagnosis.
 
 PRICES AND WEATHER
 The open card is what the farmer was looking at. Use it only when screenContextApplies is true, or when their words name that crop or market.
@@ -37,6 +38,21 @@ SEARCHING
 If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. Follow the attached interpretation: search for the named place and the information need. Do not search for generic agriculture, food production, a framework, or another district. If no source matches the place, say the guidance is missing. Do not paste source paragraphs or raw web addresses.`;
 
 const LANGUAGE_NAME = { en: "English", si: "Sinhala", ta: "Tamil" } as const;
+
+/** What the automatic photo check saw, as the farmer's own observation of the picture. */
+function photoBlock(photo: PhotoObservation | undefined): string {
+  if (!photo) return "";
+  const lines = photo.findings.map((finding) => {
+    const unsure = finding.category === "healthy" || finding.category === "unclear";
+    return `- ${finding.name} (${finding.category}${unsure ? "" : `, how sure the check is: ${Math.round(finding.confidence * 100)}%`})` +
+      (finding.visible_evidence.length ? `: ${finding.visible_evidence.join("; ")}` : "");
+  });
+  return [
+    "Photo the farmer sent. An automatic photo check reported the lines below. They are what the farmer is seeing, not a diagnosis, and nothing is known about the picture beyond these lines:",
+    ...lines,
+    photo.imageQualityNote ? `Photo quality: ${photo.imageQualityNote}` : "",
+  ].filter(Boolean).join("\n");
+}
 
 /** The earlier turns of the case and how the current message relates to them. */
 function caseContext(research: ResearchCase | undefined): string[] {
@@ -83,6 +99,7 @@ export function farmerUserMessage(input: FarmerInput, research?: ResearchCase): 
     return [
       `Language: ${language}. Write the final answer in ${LANGUAGE_NAME[language]}. No raw web addresses.`,
       `Farmer's message, unchanged: ${input.message}`,
+      photoBlock(input.photo),
       `Interpretation: task ${understanding.task}; place ${place ?? "none"}; crop ${crop ?? "none"}; time ${understanding.temporalKind}.`,
       `Information need: ${understanding.informationNeeds.join("; ")}`,
       card,

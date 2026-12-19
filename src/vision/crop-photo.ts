@@ -4,6 +4,9 @@ import { agriRAGTool } from "../tools/rag/index.js";
 import { classifySourceUrl } from "../ingestion/source-policy.js";
 import { HtmlCleaner } from "../search/html/cleaner.js";
 import { isFixtureReference } from "../ingestion/fixture-guard.js";
+import { FetchEngine } from "../search/fetch/engine.js";
+import { cropByName, DOA_NAME, matchingSections, readCropGuide, tellingWords } from "../graphs/farmer/official-guides.js";
+import type { PhotoObservation } from "../graphs/farmer/types.js";
 
 /**
  * Crop photo analysis using DeepSeek vision (`deepseek-flash`, OpenAI-compatible Chat Completions).
@@ -13,14 +16,18 @@ import { isFixtureReference } from "../ingestion/fixture-guard.js";
  *  - Confidence is capped at 0.6 unless the model names a single, clearly visible symptom.
  *  - Every response carries a disclaimer and recommends confirmation by a Department of Agriculture
  *    extension officer or Agrarian Services before any pesticide or treatment is applied.
- *  - Advice is grounded in retrieved official documents (RAG). If nothing relevant is retrieved,
- *    the response says so instead of inventing treatment advice.
+ *  - Guidance comes from the crop's official Department of Agriculture guide when the crop has one and an
+ *    entry matches what the photo shows; otherwise from retrieved official documents (RAG). Documents that
+ *    do not concern the observed problem are dropped. If nothing relevant is left, the response says so
+ *    instead of inventing treatment advice.
  */
 
 export const CROP_PHOTO_MAX_BYTES = 4 * 1024 * 1024; // decoded image size limit
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const DEEPSEEK_VISION_MODEL = "deepseek-flash";
 const CONFIDENCE_CAP_MULTI_SYMPTOM = 0.6;
+/** A document that mentions agriculture without being about a crop problem: course outlines, data standards. */
+const OFF_TOPIC_DOCUMENT = /Microsoft Word|\.docx?\b|benchmark|syllab|curricul|interoperability|data dictionary|data framework|thesis|proceedings|\bSection: Table \d+\b|faculty of agriculture|department of crop science|centre of excellence|teaching and research|undergraduate|postgraduate|\| home \|/i;
 const TREATMENT_INSTRUCTION = /pesticid|fungicid|insecticid|herbicid|\b(?:spray|drench|dose)\b|\d+\s*(?:ml|mg|g)\s*\/|පළිබෝධනාශක|දිලීරනාශක|ඉසින්න|பூச்சிக்கொல்லி|தெளிக்க/i;
 
 export const CropPhotoRequestSchema = z.object({
@@ -29,6 +36,11 @@ export const CropPhotoRequestSchema = z.object({
   crop: z.string().trim().min(2).max(60).optional(),
   language: z.enum(["en", "si", "ta"]).default("en"),
   notes: z.string().trim().max(500).optional(),
+  /** Continue from the photo check into the research agent, so the farmer gets the guide-based answer. */
+  research: z.boolean().default(false),
+  /** Identifies the progress stream the phone is already watching. */
+  runId: z.string().regex(/^run_[A-Za-z0-9_-]{4,80}$/).optional(),
+  sessionId: z.string().min(8).max(120).optional(),
 });
 export type CropPhotoRequest = z.infer<typeof CropPhotoRequestSchema>;
 
@@ -164,6 +176,20 @@ export interface CropPhotoAnalysis {
   clarificationQuestions: string[];
 }
 
+/** What the farmer is taken to have asked when a photo is sent with no words. */
+export const PHOTO_QUESTION = {
+  en: "I sent a photo of my crop. What is wrong with it and what should I do?",
+  si: "මගේ බෝගයේ ඡායාරූපයක් එව්වා. මොකද්ද වෙලා තියෙන්නේ? මට මොකද කරන්න ඕන?",
+  ta: "என் பயிரின் படத்தை அனுப்பினேன். என்ன பிரச்சனை? நான் என்ன செய்ய வேண்டும்?",
+} as const;
+
+/** Said when the fuller answer after a photo check could not be prepared; the photo check itself is shown. */
+export const RESEARCH_UNAVAILABLE_NOTE = {
+  en: "The fuller answer could not be prepared right now. The photo check above is all that is available; try again in a moment.",
+  si: "සම්පූර්ණ උපදෙස් දැනට සූදානම් කළ නොහැකි වුණා. ඉහත ඡායාරූප පරීක්ෂාව පමණයි ලැබෙන්නේ. ටික වෙලාවකින් නැවත උත්සාහ කරන්න.",
+  ta: "முழு ஆலோசனையை இப்போது தயார் செய்ய முடியவில்லை. மேலே உள்ள படப் பரிசீலனை மட்டுமே கிடைக்கிறது. சிறிது நேரத்தில் மீண்டும் முயற்சிக்கவும்.",
+} as const;
+
 export const CROP_PHOTO_DISCLAIMER =
   "This is an automated visual assessment from a photo, not a confirmed diagnosis. Confirm with a Department of Agriculture extension officer or Agrarian Services Centre before applying any pesticide or treatment. Follow label instructions and government guidance.";
 
@@ -194,7 +220,42 @@ const photoCopy = {
   },
 } as const;
 
-export async function analyzeCropPhoto(input: CropPhotoRequest): Promise<CropPhotoAnalysis> {
+export interface CropPhotoDeps {
+  /** Reads the official crop guide. Created on first use when not supplied. */
+  fetcher?: Pick<FetchEngine, "fetch">;
+}
+
+/** What the photo check saw, in the form the research agent receives it. */
+export function photoObservation(analysis: CropPhotoAnalysis): PhotoObservation {
+  return {
+    findings: analysis.findings.map((finding) => ({
+      category: finding.category, name: finding.name, confidence: finding.confidence, visible_evidence: [...finding.visible_evidence],
+    })),
+    imageQualityNote: analysis.imageQualityNote,
+  };
+}
+
+/**
+ * The entries of the crop's official guide that describe what the photo shows. A photo is not a diagnosis,
+ * so the excerpt leaves out spray and dose lines; the research agent quotes them under its own checks.
+ */
+async function guideEntries(
+  input: CropPhotoRequest, observed: string[], fetcher: Pick<FetchEngine, "fetch">,
+): Promise<CropPhotoAnalysis["officialGuidance"]> {
+  const crop = cropByName(input.crop);
+  if (!crop) return [];
+  const guide = await readCropGuide(crop, input.language, fetcher);
+  if (!guide) return [];
+  return matchingSections(guide, observed).flatMap((section) => {
+    const lines = section.lines.filter((line) => !TREATMENT_INSTRUCTION.test(line) && !HtmlCleaner.hasPromptInjection(line)).slice(0, 4);
+    return lines.length ? [{
+      title: section.title, url: guide.url, sourceOrganization: DOA_NAME,
+      excerpt: lines.join(" ").slice(0, 400),
+    }] : [];
+  });
+}
+
+export async function analyzeCropPhoto(input: CropPhotoRequest, deps: CropPhotoDeps = {}): Promise<CropPhotoAnalysis> {
   const bytes = Buffer.from(input.imageBase64, "base64");
   if (bytes.length === 0 || bytes.length > CROP_PHOTO_MAX_BYTES) {
     throw new Error(`INVALID_IMAGE: image must be between 1 byte and ${CROP_PHOTO_MAX_BYTES} bytes after decoding`);
@@ -236,19 +297,33 @@ export async function analyzeCropPhoto(input: CropPhotoRequest): Promise<CropPho
       excerpt: wording.safe,
     }];
   } else if (topFindings.length > 0) {
-    const query = `${input.crop ?? ""} ${topFindings.map((f) => f.name).join(" ")} management control advice`.trim();
+    const observed = topFindings.flatMap((f) => [f.name, ...f.visible_evidence]);
     try {
-      // Crop goes into the query text only: the RAG `crop` field is a strict commodity-table filter and
-      // would reject crops that are not priced commodities (e.g. "Paddy"), dropping all guidance.
-      const hits = await agriRAGTool.retrieve({ query, topK: 4, limit: 4 });
-      officialGuidance = hits.filter((h) => classifySourceUrl(h.url).decision === "TRUSTED" &&
-        !isFixtureReference(h) && !HtmlCleaner.hasPromptInjection(h.text) && !TREATMENT_INSTRUCTION.test(h.text)).map((h) => ({
-        title: h.title, url: h.url, sourceOrganization: h.sourceOrganization,
-        excerpt: h.text.slice(0, 400),
-      }));
+      officialGuidance = await guideEntries(input, observed, deps.fetcher ?? new FetchEngine());
+    } catch (err: any) {
+      console.warn(`[vision] guide lookup failed: ${err?.message ?? err}`);
+    }
+    try {
+      if (officialGuidance.length === 0) {
+        const query = `${input.crop ?? ""} ${topFindings.map((f) => f.name).join(" ")} management control advice`.trim();
+        const wanted = tellingWords(observed.join(" "));
+        const hitsOf = (text: string) => wanted.filter((word) => text.toLowerCase().includes(word)).length;
+        // A page must say something specific to what was seen: one telling word is a coincidence, two are a match.
+        const aboutTheProblem = (text: string) => hitsOf(text) >= Math.min(2, wanted.length);
+        // Crop goes into the query text only: the RAG `crop` field is a strict commodity-table filter and
+        // would reject crops that are not priced commodities (e.g. "Paddy"), dropping all guidance.
+        const hits = await agriRAGTool.retrieve({ query, topK: 6, limit: 6 });
+        officialGuidance = hits.filter((h) => classifySourceUrl(h.url).decision === "TRUSTED" &&
+          !isFixtureReference(h) && !HtmlCleaner.hasPromptInjection(h.text) && !TREATMENT_INSTRUCTION.test(h.text) &&
+          !OFF_TOPIC_DOCUMENT.test(`${h.title ?? ""} ${h.text.slice(0, 300)}`) && aboutTheProblem(h.text))
+          .sort((a, b) => hitsOf(b.text) - hitsOf(a.text)).map((h) => ({
+            title: h.title, url: h.url, sourceOrganization: h.sourceOrganization,
+            excerpt: h.text.slice(0, 400),
+          }));
+      }
     } catch (err: any) {
       // Guidance is optional; a retrieval failure must not hide the visual assessment, but it is logged.
-      console.warn(`[vision] RAG grounding failed: ${err?.message ?? err}`);
+      console.warn(`[vision] document search failed: ${err?.message ?? err}`);
       officialGuidance = [];
     }
   }

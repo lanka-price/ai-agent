@@ -17,17 +17,18 @@ import { needFromUnderstanding } from "./relevance.js";
 import { analysisFromUnderstanding, blank, cardIsSubject, groupsForUnderstanding } from "./understanding.js";
 import { isPriceFacts, priceClaim, priceResponse } from "./price-answer.js";
 import { compactToolContent, contextBreakdown, foldOldToolMessages } from "./evidence-scope.js";
-import { answerText, checkedAnswer, pesticideNote, presentedReport, type AskFarmer, type CheckedAnswer } from "./presentation.js";
+import { answerText, checkedAnswer, clipLine, pesticideNote, presentedReport, removedStatementsNote, type AskFarmer, type CheckedAnswer } from "./presentation.js";
 import { reportFromRecords } from "./report.js";
 import {
   answersPendingQuestion, isShortMessage, keepCase, noteAnswer, noteFarmer, noteFindings, noteQuestion, openCase, recallCase,
   MAX_CASE_QUESTIONS, type CaseFinding, type ResearchCase,
 } from "./research-case.js";
-import { budgetLimitation, cropsIn, groundAnswer, groundPresentation, groundResearchText, NO_RECORD } from "./verify.js";
+import { budgetLimitation, cropsIn, groundAnswer, groundPresentation, groundResearchText, isRemovalNote, NO_RECORD } from "./verify.js";
 import { logger } from "../../observability/logger.js";
 import {
   CAPABILITY_GROUPS,
   DEFAULT_BUDGETS,
+  photoRecord,
   type CapabilityGroup,
   type FarmerDeps,
   type FarmerInput,
@@ -198,7 +199,7 @@ function focusFor(input: FarmerInput): ResolvedFocus {
 
 function intentFor(bag: RunBag): Intent {
   if (bag.lane === "deterministic") return "PRICE_LOOKUP";
-  if (bag.toolTrace.includes("investigate_crop_problem") || bag.toolTrace.includes("read_crop_guide")) return "CROP_INVESTIGATION";
+  if (bag.toolTrace.includes("investigate_crop_problem") || bag.toolTrace.includes("read_crop_guide") || bag.executed.some((record) => record.name === "analyze_photo")) return "CROP_INVESTIGATION";
   if (bag.toolTrace.includes("get_market_statistics")) return "PRICE_EXPLANATION";
   if (bag.toolTrace.some((name) => name.includes("price") || name.startsWith("compare_"))) return "PRICE_EXPLANATION";
   return "GENERAL_AGRICULTURE";
@@ -276,6 +277,8 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     [...new Set<CapabilityGroup>([...(understanding ? groupsForUnderstanding(understanding) : []), "RESEARCH", "CROP", "DOCUMENT", "IMAGE", "WEATHER"])];
 
   const carried = carriedRecords(research);
+  // What the photo check saw counts as something the farmer reported seeing, for the model and for the checks.
+  const observed = input.photo ? [photoRecord(input.photo)] : [];
   const graph = new StateGraph(Channel)
     .addNode("prepare_request", () => {
       const bag: RunBag = {
@@ -291,12 +294,15 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
             ]
             : []),
         ],
-        executed: carried,
+        executed: [...carried, ...observed],
         capabilities: research?.pending
           ? researchGroups(research.understanding)
           : input.understanding ? groupsForUnderstanding(input.understanding) : withMarketTools(input.message, initial.focus),
       };
-      bag.tasks = emitProgress(input.runId, [], "agent.started", { requestId: bag.requestId });
+      // The photo check already ran before the agent; it stays in the activity list as a completed step.
+      bag.tasks = emitProgress(input.runId, observed.length
+        ? [{ id: "photo", type: "analyze_photo", goal: toolGoal("analyze_photo", {}, language), status: "complete" }]
+        : [], "agent.started", { requestId: bag.requestId });
       return { bag };
     })
     .addNode("deterministic_execute", async (state) => {
@@ -552,7 +558,8 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
               toolMessagesOut.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify({ status: "ERROR", warnings: ["Give two to five different options."], nextActions: ["call ask_farmer again"] }) });
               continue;
             }
-            bag.asked = { question: asked.question.trim(), options, missing: asked.missing };
+            // A chip with a long label wraps badly on a phone; the question stays one or two lines.
+            bag.asked = { question: clipLine(asked.question, 240), options: options.map((option) => clipLine(option, 48)), missing: asked.missing };
             bag.stopReason = "asked_farmer";
             bag.route = "compose";
             bag.terminal = ClarificationResponseSchema.parse({
@@ -654,7 +661,14 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       if (!bag.terminal && bag.presented) {
         const text = answerText(bag.presented) || NO_RECORD[language];
         const sprayNote = pesticideNote(text, language);
-        const limitations = [...new Set([...bag.limitations, ...bag.presented.limitations, ...(sprayNote ? [sprayNote] : [])])];
+        // What the model could not confirm comes first; everything the checks removed is one line at the end.
+        const removed = bag.limitations.filter(isRemovalNote).length;
+        const limitations = [...new Set([
+          ...bag.presented.limitations,
+          ...(sprayNote ? [sprayNote] : []),
+          ...bag.limitations.filter((line) => !isRemovalNote(line)),
+          ...(removed ? [removedStatementsNote(removed, language)] : []),
+        ])];
         bag.terminal = AnswerResponseSchema.parse({
           type: "answer",
           language,

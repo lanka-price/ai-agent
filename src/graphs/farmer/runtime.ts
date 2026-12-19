@@ -33,7 +33,7 @@ const EvidenceJudgementSchema = z.object({
   })),
 });
 
-const UNDERSTAND_TASK = "Read the farmer's message exactly as written. It may be English, Sinhala, Tamil, Singlish, or mixed. Do not translate it into a different question. Put a standard English place or crop name in location or crop when you recognize one. Leave those strings empty when absent. informationNeeds must be one to three short English phrases that include the place and the task, not the single word agriculture. cardRelevant is true only when the question is about the open price card. A question about what to grow, a crop problem, or the weather is never about the price card. clearEnough is false only when the task or the subject cannot be told. Use previousLocation only when this message continues that place.";
+const UNDERSTAND_TASK = "Read the farmer's message exactly as written. It may be English, Sinhala, Tamil, Singlish, or mixed. Do not translate it into a different question. Put a standard English place or crop name in location or crop when you recognize one. Leave those strings empty when absent. informationNeeds must be one to three short English phrases that include the place and the task, not the single word agriculture. cardRelevant is true only when the question is about the open price card. A question about what to grow, a crop problem, or the weather is never about the price card. clearEnough is false only when the task or the subject cannot be told. Use previousLocation only when this message continues that place. photoFindings are what an automatic photo check saw in a photo the farmer sent: when they show damage, a pest, a disease or poor growth the task is crop_problem, unless the farmer's words ask for a price or the weather.";
 
 let cachedChat: ToolCallingChat | undefined;
 
@@ -70,6 +70,7 @@ async function interpret(provider: LangChainStructuredModelProvider, input: Farm
   const raw = await provider.completeStructured(FarmerUnderstandingSchema, UNDERSTAND_TASK, {
     message: input.message,
     appLanguage: input.language ?? "en",
+    photoFindings: input.photo?.findings.map((finding) => finding.name) ?? [],
     openCard: input.screen ?? null,
     previousLocation: remembered.location ?? "",
     previousTask: remembered.task ?? "",
@@ -133,6 +134,17 @@ function obviousCropProblem(input: FarmerInput): FarmerUnderstanding | undefined
   };
 }
 
+/** The reading of a photo the farmer sent without words that tell the task: a crop problem in that photo. */
+function photoProblem(input: FarmerInput): FarmerUnderstanding | undefined {
+  if (!input.photo) return undefined;
+  const language = input.language ?? "en";
+  return {
+    task: "crop_problem", crop: input.photo.crop ?? "", commodity: "", market: "", location: "",
+    userLanguage: language, outputLanguage: language, temporalKind: "current",
+    informationNeeds: input.photo.findings.slice(0, 2).map((finding) => finding.name), cardRelevant: false, clearEnough: Boolean(input.photo.crop),
+  };
+}
+
 export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutput> {
   const started = Date.now();
   const filter = process.env.FARMER_CAPABILITY_FILTER === "on";
@@ -150,7 +162,7 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
     const language: AnswerLanguage = scriptLanguage ?? pendingCase.language;
     request = { ...input, language, understanding: pendingCase.understanding };
   } else if (!priceReason && !explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
-    const fallback = obviousCropProblem(input);
+    const fallback = obviousCropProblem(input) ?? photoProblem(input);
     if (fallback && spotCommodity(input.message) && !/\b(?:price|mila|cost|wholesale|retail)\b|මිල|விலை/i.test(input.message)) {
       request = { ...input, understanding: fallback, language: answerLanguage(fallback, input.language ?? "en") };
     } else try {
@@ -168,6 +180,11 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
       }
       logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Farmer request understanding failed");
     }
+  }
+  // The crop named with a photo is the crop of the question when the farmer's words do not name one.
+  const understood = request.understanding;
+  if (input.photo?.crop && understood && !isPriceTask(understood.task) && understood.task !== "weather" && !understood.crop.trim()) {
+    request = { ...request, understanding: { ...understood, crop: input.photo.crop } };
   }
   const output = await runFarmerAgent(request, {
     chat: farmerChat,

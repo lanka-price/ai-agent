@@ -28,7 +28,9 @@ import { commodityRepository, marketRepository } from "../infrastructure/databas
 import { issueResumeToken, verifyResumeToken } from "../domain/crop/session-token.js";
 import { getProviderCallBudget } from "../models/provider-budget.js";
 import { ModelProviderUnavailableError } from "../models/runtime-provider.js";
-import { analyzeCropPhoto, CropPhotoRequestSchema } from "../vision/crop-photo.js";
+import { analyzeCropPhoto, CropPhotoRequestSchema, PHOTO_QUESTION, photoObservation, RESEARCH_UNAVAILABLE_NOTE } from "../vision/crop-photo.js";
+import { publishAgentTasks } from "./agent-progress.js";
+import { toolGoal } from "../graphs/farmer/progress.js";
 
 /** Resolves which provider/model would be used right now, without constructing a real client
  *  (no network call, no secret exposure) — for /health and operator visibility (item 13). */
@@ -260,18 +262,65 @@ app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimit
   }
 });
 
+/** A caveat in any of the three languages that the cause is not confirmed. */
+const NOT_A_DIAGNOSIS = /diagnos|confirm|certaint|තහවුරු|නිශ්චිත|உறுதி|சரிபார்/i;
+
 // 1b. Crop Photo Analysis — PUBLIC, rate-limited. Uses DeepSeek vision (deepseek-flash). Output is an
 // unverified visual assessment with official-guidance citations, never a confirmed diagnosis.
+// With research=true a plant photo then continues into the farmer research agent (1), which asks for what
+// is still missing and answers from the official crop guide; that answer is returned under "response".
 app.post("/api/ai/vision/crop", resolveOptionalUser, perFeatureRateLimit(publicVisionLimiter), async (req: Request, res: Response) => {
   try {
     const body = CropPhotoRequestSchema.parse(req.body);
+    const photoTask = (status: "running" | "complete") =>
+      publishAgentTasks(body.runId, [{ id: "photo", type: "analyze_photo", goal: toolGoal("analyze_photo", {}, body.language), status }]);
+    photoTask("running");
     const analysis = await analyzeCropPhoto(body);
-    logger.info({ requestId: res.locals.requestId, userId: req.user?.id, findings: analysis.findings.length, guidance: analysis.officialGuidance.length }, "Executed /api/ai/vision/crop");
-    res.json({ requestId: res.locals.requestId, ...analysis });
+    photoTask("complete");
+    let researched: Awaited<ReturnType<typeof handleFarmerQuery>> | undefined;
+    let researchNote: string | undefined;
+    if (body.research && analysis.isPlantPhoto) {
+      try {
+        researched = await handleFarmerQuery({
+          message: body.notes?.trim() || PHOTO_QUESTION[body.language],
+          // A session lets the agent ask the farmer through chips and carry the case to the next message.
+          sessionId: body.sessionId ?? `sess_${randomUUID()}`,
+          language: body.language,
+          runId: body.runId,
+          photo: { ...photoObservation(analysis), crop: body.crop },
+        });
+      } catch (err: any) {
+        if (err instanceof ModelProviderUnavailableError) throw err;
+        // The photo check on its own is still worth showing; the farmer is told the fuller answer is missing.
+        logger.error({ requestId: res.locals.requestId, error: err?.message ?? String(err) }, "Research after a photo failed");
+        researchNote = RESEARCH_UNAVAILABLE_NOTE[body.language];
+      }
+    }
+    let response = researched?.response;
+    if (response?.type === "answer" && !response.limitations?.some((line) => NOT_A_DIAGNOSIS.test(line))) {
+      // The answer is expected to say so itself; the standing disclaimer is added only when it does not.
+      response = { ...response, limitations: [...(response.limitations ?? []), analysis.disclaimer] };
+    }
+    logger.info({
+      requestId: res.locals.requestId, userId: req.user?.id, findings: analysis.findings.length, guidance: analysis.officialGuidance.length,
+      researched: Boolean(researched), intent: researched?.intent, tools: researched?.toolTrace,
+    }, "Executed /api/ai/vision/crop");
+    res.json({
+      requestId: researched?.requestId ?? res.locals.requestId,
+      ...analysis,
+      ...(researched ? {
+        response, sessionId: researched.sessionId, intent: researched.intent, language: researched.language,
+        evidenceCount: researched.evidenceCount, sourceCount: researched.sourceCount,
+      } : {}),
+      ...(researchNote ? { researchNote } : {}),
+    });
   } catch (err: any) {
     const msg = err?.message ?? "";
     logger.error({ requestId: res.locals.requestId, error: msg }, "Error in /api/ai/vision/crop");
     if (err instanceof z.ZodError) return res.status(400).json({ error: "INVALID_REQUEST", detail: err.issues[0]?.message, requestId: res.locals.requestId });
+    if (err instanceof ModelProviderUnavailableError) {
+      return res.status(503).json({ error: "MODEL_PROVIDER_UNAVAILABLE", requestId: res.locals.requestId });
+    }
     if (msg.startsWith("INVALID_IMAGE")) return res.status(400).json({ error: "INVALID_IMAGE", detail: msg.replace("INVALID_IMAGE: ", ""), requestId: res.locals.requestId });
     if (msg.startsWith("VISION_UNAVAILABLE") || msg.startsWith("VISION_PROVIDER_ERROR")) return res.status(503).json({ error: "VISION_UNAVAILABLE", requestId: res.locals.requestId });
     if (msg.startsWith("VISION_PARSE_FAILED") || err instanceof z.ZodError) return res.status(502).json({ error: "VISION_OUTPUT_INVALID", requestId: res.locals.requestId });

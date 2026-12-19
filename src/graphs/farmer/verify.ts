@@ -187,6 +187,14 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
   return copy[language][kind];
 }
 
+const REMOVAL_KINDS = ["price", "dose", "rain", "crop", "relation", "diagnosis"] as const;
+const REMOVAL_NOTES = new Set((["en", "si", "ta"] as const).flatMap((language) => REMOVAL_KINDS.map((kind) => note(language, kind))));
+
+/** A check's own note that it removed something. A presented answer shows one line for all of them. */
+export function isRemovalNote(text: string): boolean {
+  return REMOVAL_NOTES.has(text);
+}
+
 function documentLimitations(records: ToolExecutionRecord[], language: "en" | "si" | "ta"): string[] {
   let ocr = false;
   let low = false;
@@ -356,6 +364,7 @@ export async function groundPresentation(
 
   const sections = answer.sections.map((section) => ({
     title: section.title,
+    kind: section.kind,
     lines: section.lines.flatMap((line) => {
       const kept = sentences(line).filter((sentence) => {
         const problems = adviceProblem(sentence);

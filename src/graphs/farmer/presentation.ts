@@ -3,41 +3,61 @@ import type { ToolExecutionRecord } from "./types.js";
 import { reportFromRecords, type ReportBlock } from "./report.js";
 
 /** The shape the model fills in to present a researched answer. Sections and steps are its own choice. */
+// The bounds here only stop runaway output. checkedAnswer cuts each part to the length a phone shows well,
+// so a model that writes a little more than wanted still has its answer used.
 export const PresentAnswerSchema = z.object({
-  summary: z.string().min(1).max(900).describe("The direct answer to what the farmer asked, in two or three short sentences."),
+  summary: z.string().min(1).max(1200).describe("The direct answer to what the farmer asked, in two or three short sentences."),
   sections: z.array(z.object({
-    title: z.string().min(1).max(60).describe("A short heading, for example: What to do now, Treatment, Recovery, Where to get help."),
-    lines: z.array(z.string().min(1).max(500)).max(7).describe("Short lines under the heading. Steps go in the order to do them."),
-  })).max(5),
+    title: z.string().min(1).max(90).describe("A short heading, for example: What to do now, Treatment, Recovery, Where to get help."),
+    kind: z.enum(["steps", "points"]).default("points").describe("steps when the lines are done in this order, one after another; points for anything else."),
+    lines: z.array(z.string().min(1).max(700)).max(8).describe("Short lines under the heading, each line one point. Steps go in the order to do them."),
+  })).max(6),
   metrics: z.array(z.object({
-    label: z.string().min(1).max(40),
-    value: z.string().min(1).max(60).describe("A value that came from the conversation or a tool result."),
+    label: z.string().min(1).max(60),
+    value: z.string().min(1).max(100).describe("A short value that came from the conversation or a tool result."),
   })).max(4).describe("Up to four facts to show as tiles, for example the crop, the stage, the weather, the likely cause."),
   images: z.array(z.object({
     url: z.string().min(8).max(600).describe("An image address that appeared in a tool result. Nothing else is shown."),
-    caption: z.string().max(160).default("").describe("What the farmer should look at in the picture."),
+    caption: z.string().max(260).default("").describe("What the farmer should look at in the picture."),
   })).max(3),
-  limitations: z.array(z.string().min(1).max(300)).max(4).describe("What is not confirmed, and advice that is general rather than from a source."),
-  followUp: z.string().max(200).optional().describe("One question offering a refinement of this answer. Never a fact you should have asked before researching."),
+  limitations: z.array(z.string().min(1).max(400)).max(6).describe("What is not confirmed, and advice that is general rather than from a source."),
+  followUp: z.string().max(300).optional().describe("One question offering a refinement of this answer. Never a fact you should have asked before researching."),
 });
 export type PresentedAnswer = z.infer<typeof PresentAnswerSchema>;
 
 /** A question the model writes for this farmer, from what is still missing in the conversation. */
 export const AskFarmerSchema = z.object({
-  question: z.string().min(4).max(240).describe("One question in the farmer's language."),
-  options: z.array(z.string().min(1).max(48)).min(2).max(5).describe("Two to five short tappable answers in the farmer's language, most likely first."),
-  missing: z.string().max(120).describe("The fact this question fills, in English."),
+  question: z.string().min(4).max(300).describe("One question in the farmer's language."),
+  options: z.array(z.string().min(1).max(80)).min(2).max(5).describe("Two to five short tappable answers in the farmer's language, most likely first."),
+  missing: z.string().max(160).describe("The fact this question fills, in English."),
 });
 export type AskFarmer = z.infer<typeof AskFarmerSchema>;
 
 /** The answer after checking: each line kept or removed on its own, so the layout survives. */
 export interface CheckedAnswer {
   summary: string[];
-  sections: Array<{ title: string; lines: string[] }>;
+  sections: Array<{ title: string; kind?: "steps" | "points"; lines: string[] }>;
   metrics: Array<{ label: string; value: string }>;
   images: Array<{ url: string; caption: string }>;
   limitations: string[];
   followUp?: string;
+}
+
+const REMOVED = {
+  en: (count: number) => count === 1
+    ? "One statement was left out because no source supported it."
+    : `${count} statements were left out because no source supported them.`,
+  si: (count: number) => count === 1
+    ? "මූලාශ්‍රයකින් තහවුරු නොවූ ප්‍රකාශයක් ඉතුරු කළා."
+    : `මූලාශ්‍රයකින් තහවුරු නොවූ ප්‍රකාශ ${count}ක් ඉතුරු කළා.`,
+  ta: (count: number) => count === 1
+    ? "ஆதாரம் இல்லாத ஒரு கூற்று நீக்கப்பட்டது."
+    : `ஆதாரம் இல்லாத ${count} கூற்றுகள் நீக்கப்பட்டன.`,
+} as const;
+
+/** One line for everything the checks removed, instead of one warning per kind. */
+export function removedStatementsNote(count: number, language: "en" | "si" | "ta"): string {
+  return REMOVED[language](count);
 }
 
 const BULLET = /^\s*(?:[•\-\*·▪]|(?:\d{1,2}[.)]|මූලික|படி)\s*)/u;
@@ -45,10 +65,12 @@ const IMAGE_FILE = /\.(?:jpe?g|png|webp|gif|avif)(?:[?#].*)?$/i;
 /** A spray or a product amount is being discussed. A mention of a disease alone is not a reason for the note. */
 const PESTICIDE_WORDS = /\b(?:pesticid|insecticid|fungicid|herbicid|acaricid)\w*\b|\b(?:spray|spraying|sprayed)\b|\b\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\b|කෘමිනාශක|දිලීරනාශක|පළිබෝධනාශක|ඉසීම|මාත්‍රාව|பூச்சிக்கொல்லி|தெளிக்க|மருந்தளவு/iu;
 
-const clip = (text: string, max: number) => {
+/** One line without web addresses, cut with an ellipsis when longer than a phone shows well. */
+export const clipLine = (text: string, max: number): string => {
   const clean = text.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
 };
+const clip = clipLine;
 
 /**
  * Every picture address a tool result carried, wherever a tool keeps them: a list of addresses under
@@ -75,8 +97,8 @@ export function imageUrlsIn(value: unknown, out: Set<string> = new Set(), inPict
 function cleanMetrics(metrics: PresentedAnswer["metrics"]): CheckedAnswer["metrics"] {
   const seen = new Set<string>();
   return metrics.flatMap((metric) => {
-    const label = clip(metric.label, 40);
-    const value = clip(metric.value, 60);
+    const label = clip(metric.label, 32);
+    const value = clip(metric.value, 48);
     const key = `${label}|${value}`.toLowerCase();
     if (!label || !value || seen.has(key)) return [];
     seen.add(key);
@@ -94,19 +116,27 @@ export function checkedAnswer(answer: PresentedAnswer, records: ToolExecutionRec
   }).slice(0, 3);
   return {
     summary: answer.summary.split(/\n+/).map((line) => line.trim()).filter(Boolean),
-    sections: answer.sections.map((section) => ({ title: clip(section.title, 60), lines: section.lines.map((line) => line.trim()).filter(Boolean) })),
+    sections: answer.sections.slice(0, 5).map((section) => ({
+      title: clip(section.title, 60), kind: section.kind, lines: section.lines.slice(0, 7).map((line) => line.trim()).filter(Boolean),
+    })),
     metrics: cleanMetrics(answer.metrics),
     images,
-    limitations: answer.limitations.map((line) => clip(line, 300)).filter(Boolean),
+    limitations: answer.limitations.slice(0, 4).map((line) => clip(line, 300)).filter(Boolean),
     ...(answer.followUp?.trim() ? { followUp: clip(answer.followUp, 200).replace(/^[\s,;:.]+/u, "") } : {}),
   };
+}
+
+/** The lines under a heading: a bullet before each point, or the step number when the order matters. */
+function sectionLines(section: CheckedAnswer["sections"][number]): string[] {
+  if (section.kind !== "steps") return section.lines.map((line) => (BULLET.test(line) ? line : `• ${line}`));
+  return section.lines.map((line, index) => `${index + 1}. ${line.replace(BULLET, "").trim()}`);
 }
 
 /** The text the farmer reads: the answer first, then each section under its heading. */
 export function answerText(answer: CheckedAnswer): string {
   const sections = answer.sections.filter((section) => section.title && section.lines.length).map((section) => [
     section.title,
-    ...section.lines.map((line) => (BULLET.test(line) ? line : `• ${line}`)),
+    ...sectionLines(section),
   ]);
   return [
     answer.summary.join(" "),

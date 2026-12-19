@@ -1,11 +1,11 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { GUIDE_CROPS, guideCrop, guideResult, readCropGuide, resetGuideCacheForTests } from "../../src/graphs/farmer/official-guides.js";
+import { cropByName, GUIDE_CROPS, guideCrop, guideResult, matchingSections, readCropGuide, resetGuideCacheForTests, type CropGuide } from "../../src/graphs/farmer/official-guides.js";
 import { handleFarmerQuery } from "../../src/graphs/farmer/runtime.js";
 import { runFarmerAgent } from "../../src/graphs/farmer/graph.js";
 import {
   answersPendingQuestion, clearCasesForTests, MAX_CASE_QUESTIONS, noteFarmer, noteQuestion, openCase, recallCase,
 } from "../../src/graphs/farmer/research-case.js";
-import { checkedAnswer, imageUrlsIn } from "../../src/graphs/farmer/presentation.js";
+import { answerText, checkedAnswer, imageUrlsIn, removedStatementsNote } from "../../src/graphs/farmer/presentation.js";
 import { reportFromRecords } from "../../src/graphs/farmer/report.js";
 import { clearConversationForTests } from "../../src/graphs/farmer/conversation.js";
 import { LangChainStructuredModelProvider } from "../../src/models/providers/base.js";
@@ -400,14 +400,12 @@ describe("research agent", () => {
       expect(content).not.toContain("definitely infected");
       expect(content).not.toContain("Confidor");
       expect(content).not.toContain("40 mm");
-      expect(output.response.limitations).toEqual(expect.arrayContaining([
-        "The cause is not confirmed by a test.",
-        "A relationship was removed because no single record states it. Separate records were not joined into a new fact.",
-        "A sentence that stated a diagnosis as certain was removed. Symptoms alone cannot confirm it.",
-        "A chemical dose was removed because no official source returned that instruction.",
-        "A rainfall figure was removed because no weather observation returned it.",
-      ]));
+      // The model's own caveat comes first, then the spray safety note, then one line for everything removed.
+      expect(output.response.limitations[0]).toBe("The cause is not confirmed by a test.");
       expect(output.response.limitations).toEqual(expect.arrayContaining([expect.stringContaining("Read the label")]));
+      const removed = output.response.limitations.filter((line) => /left out/.test(line));
+      expect(removed).toEqual([expect.stringMatching(/^4 statements were left out because no source supported them\.$/)]);
+      expect(output.response.limitations[output.response.limitations.length - 1]).toBe(removed[0]);
     }
   });
 
@@ -500,7 +498,7 @@ describe("research agent", () => {
     );
     if (output.response.type === "answer") {
       expect(output.response.content).toBe("Check the stem base.");
-      expect(output.response.limitations).toEqual(expect.arrayContaining([expect.stringContaining("single record")]));
+      expect(output.response.limitations).toEqual(["One statement was left out because no source supported it."]);
     }
   });
 
@@ -569,7 +567,7 @@ describe("research agent", () => {
     if (output.response.type === "answer") {
       expect(output.response.content).toContain("Do not grow chilli next to cucumber-family crops or tomato, brinjal and other solanaceous crops.");
       expect(output.response.content).not.toContain("Grow beans");
-      expect(output.response.limitations).toEqual(expect.arrayContaining([expect.stringContaining("crop suggestion")]));
+      expect(output.response.limitations).toEqual([expect.stringContaining("left out because no source supported")]);
     }
   });
 
@@ -701,5 +699,151 @@ describe("Ask runtime with an open case", () => {
     await handleFarmerQuery({ message: "Which vegetables grow well in Nuwaraeliya in December?", language: "en", sessionId: "runtime-new" });
 
     expect(interpret).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("photo check in the research agent", () => {
+  const observation = {
+    findings: [
+      { category: "fungal_disease", name: "Stem lesion with dark discoloration", confidence: 0.55, visible_evidence: ["Dark brown elongated lesion on the main stem"] },
+      { category: "unclear", name: "Unclear", confidence: 0.2, visible_evidence: [] },
+    ],
+    imageQualityNote: "Somewhat blurry close-up.",
+    crop: "Tomato",
+  };
+  const problem: FarmerUnderstanding = {
+    task: "crop_problem", userLanguage: "en", outputLanguage: "en", commodity: "", market: "", location: "",
+    crop: "Tomato", temporalKind: "current", informationNeeds: ["tomato stem lesion"], cardRelevant: false, clearEnough: true,
+  };
+  const guide: CropGuide = {
+    cropKey: "tomato", language: "en", url: enPage, harvest: { lines: [] }, photos: [],
+    sections: [
+      { index: 0, title: "Damping off", lines: ["Seedlings collapse at soil level. The stem rots at soil level."], images: [] },
+      { index: 1, title: "Bacterial wilt", lines: ["Dark streaks inside the stem."], images: [] },
+      { index: 2, title: "Early blight", lines: ["Spots on the leaves."], images: [] },
+    ],
+  };
+
+  it("finds the crop of a photo from a name in any language, and the guide entry that matches what was seen", () => {
+    expect(cropByName("Tomato")).toBe(guideCrop("tomato"));
+    expect(cropByName("chillies")).toBe(guideCrop("chilli"));
+    expect(cropByName("Potato (local)")).toBe(guideCrop("potato"));
+    expect(cropByName("තක්කාලි")).toBe(guideCrop("tomato"));
+    expect(cropByName("தக்காளி")).toBe(guideCrop("tomato"));
+    expect(cropByName("Tomatillo")).toBeUndefined();
+    expect(cropByName("Beans")).toBeUndefined();
+    // "stem", "leaf" and "plant" are in every entry and do not count; the words that tell the problem do.
+    expect(matchingSections(guide, ["Dark brown lesion on the main stem"]).map((section) => section.index)).toEqual([1]);
+    // An ending does not hide a match: "wilting" finds "wilt". Something the guide never mentions finds nothing.
+    expect(matchingSections(guide, ["Wilting of the plant in the field"]).map((section) => section.index)).toEqual([1]);
+    expect(matchingSections(guide, ["Caterpillars chew the fruits"])).toEqual([]);
+    const siGuide: CropGuide = { ...guide, language: "si", url: siPage, sections: [
+      { index: 0, title: "මුල් දිලීර පළිබෝධය", lines: ["පැළ මැලවී වැටේ."], images: [] },
+      { index: 1, title: "කොළ කහ වී රැලි වීමේ වෛරසය", lines: ["කොළ ඉහළට රැලි වී දාර කහ වේ."], images: [] },
+    ] };
+    expect(matchingSections(siGuide, ["කොළ කහ වී රැලි වීම"]).map((section) => section.index)).toEqual([1]);
+  });
+
+  it("gives the model what the photo check saw, lets the answer restate it, and numbers the steps", async () => {
+    const prompts: string[] = [];
+    const output = await runFarmerAgent(
+      { message: "What is wrong with my plant?", language: "en", sessionId: "case-photo", understanding: problem, photo: observation },
+      {
+        chat: chatOf(async ({ messages }) => {
+          const user = messages.find((message) => message.role === "user");
+          if (!messages.some((message) => message.role === "tool")) {
+            prompts.push(user?.content ?? "");
+            return { text: "", toolCalls: [{ id: "entry", name: "read_crop_guide", args: { crop: "tomato", section: 0 } }] };
+          }
+          return { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
+            summary: "Your photo shows a dark brown elongated lesion on the main stem. Early blight is one possible cause.",
+            sections: [{ title: "What to do now", kind: "steps", lines: ["Remove the affected leaves.", "• Keep the field drained."] }],
+            metrics: [{ label: "Likely cause", value: "x".repeat(90) }], images: [], limitations: ["The cause is not confirmed by a test."],
+          } }] };
+        }),
+        tools: guideTools([]),
+      },
+    );
+
+    expect(prompts[0]).toContain("not a diagnosis");
+    expect(prompts[0]).toContain("- Stem lesion with dark discoloration (fungal_disease, how sure the check is: 55%): Dark brown elongated lesion on the main stem");
+    expect(prompts[0]).toContain("- Unclear (unclear)");
+    expect(prompts[0]).toContain("Photo quality: Somewhat blurry close-up.");
+    expect(output.intent).toBe("CROP_INVESTIGATION");
+    if (output.response.type === "answer") {
+      // A restatement of what the photo check saw is supported by the photo record and stays.
+      expect(output.response.content).toContain("Your photo shows a dark brown elongated lesion on the main stem.");
+      expect(output.response.content).toContain("1. Remove the affected leaves.\n2. Keep the field drained.");
+      expect(output.response.limitations).toEqual(["The cause is not confirmed by a test."]);
+      // A tile stays short enough for a phone.
+      // A tile the model wrote too long for a phone is cut, and the answer is still used.
+      expect(output.response.report?.[0]).toMatchObject({ type: "metric", value: expect.stringMatching(/^x{47}…$/) });
+    }
+    // The photo stays with the case, so the next turn still knows what was seen.
+    expect(recallCase("case-photo")?.findings.map((finding) => finding.tool)).toContain("analyze_photo");
+    let carried: string[] = [];
+    await runFarmerAgent(
+      { message: "Tomato", language: "en", sessionId: "case-photo", understanding: problem },
+      {
+        chat: chatOf(async ({ messages }) => {
+          carried = messages.filter((message) => message.role === "tool" && message.name === "analyze_photo").map((message) => message.content as string);
+          return { text: "", toolCalls: [{ id: "present", name: "present_answer", args: { summary: "Check the stem.", sections: [], metrics: [], images: [], limitations: [] } }] };
+        }),
+        tools: guideTools([]),
+      },
+    );
+    expect(carried).toHaveLength(1);
+    expect(carried[0]).toContain("Stem lesion with dark discoloration");
+  });
+
+  it("numbers a steps section and leaves points as bullets", () => {
+    const text = answerText({
+      summary: ["Do these in order."],
+      sections: [
+        { title: "What to do now", kind: "steps", lines: ["1. Drain the field.", "Remove affected leaves.", "2 ml per litre is a dose, not a step number."] },
+        { title: "Treatment", kind: "points", lines: ["• Keep rows open.", "Spray only after a test."] },
+      ],
+      metrics: [], images: [], limitations: [],
+    });
+    expect(text).toBe([
+      "Do these in order.",
+      "", "What to do now",
+      "1. Drain the field.", "2. Remove affected leaves.", "3. 2 ml per litre is a dose, not a step number.",
+      "", "Treatment",
+      "• Keep rows open.", "• Spray only after a test.",
+    ].join("\n"));
+  });
+
+  it("says in one line, in each language, that statements were left out", () => {
+    expect(removedStatementsNote(1, "en")).toBe("One statement was left out because no source supported it.");
+    expect(removedStatementsNote(3, "si")).toBe("මූලාශ්‍රයකින් තහවුරු නොවූ ප්‍රකාශ 3ක් ඉතුරු කළා.");
+    expect(removedStatementsNote(2, "ta")).toBe("ஆதாரம் இல்லாத 2 கூற்றுகள் நீக்கப்பட்டன.");
+  });
+
+  it("reads a photo turn as a crop problem, takes the crop from the photo when the words name none, and tells the interpretation what was seen", async () => {
+    const provider = new ResearchOnlyProvider();
+    vi.mocked(createModelProvider).mockReturnValue(provider);
+    const interpret = vi.spyOn(provider, "completeStructured").mockResolvedValue({
+      userLanguage: "en", task: "crop_problem", commodity: "", market: "", location: "", crop: "",
+      temporalKind: "current", informationNeeds: ["what is wrong with the plant in the photo"], outputLanguage: "en", cardRelevant: false, clearEnough: false,
+    });
+
+    const result = await handleFarmerQuery({ message: "What is wrong with my plant?", language: "en", sessionId: "runtime-photo", photo: observation });
+
+    expect(interpret).toHaveBeenCalledTimes(1);
+    expect(interpret.mock.calls[0][2]).toMatchObject({ photoFindings: ["Stem lesion with dark discoloration", "Unclear"] });
+    expect(result.response.type).toBe("answer");
+    expect(recallCase("runtime-photo")?.understanding?.crop).toBe("Tomato");
+  });
+
+  it("treats a photo as a crop problem when the interpretation cannot be read", async () => {
+    const provider = new ResearchOnlyProvider();
+    vi.mocked(createModelProvider).mockReturnValue(provider);
+    vi.spyOn(provider, "completeStructured").mockRejectedValue(new Error("interpretation unavailable"));
+
+    const result = await handleFarmerQuery({ message: "What is wrong with my plant?", language: "en", sessionId: "runtime-photo-fallback", photo: observation });
+
+    expect(result.response.type).toBe("answer");
+    expect(recallCase("runtime-photo-fallback")?.understanding).toMatchObject({ task: "crop_problem", crop: "Tomato" });
   });
 });

@@ -50,6 +50,67 @@ export function guideUrl(crop: GuideCrop, lang: Lang): string | undefined {
   return path ? `${DOA_ORIGIN}${path}` : undefined;
 }
 
+/**
+ * The guide crop a name refers to, in any of the three languages: "Tomato", "chillies", "තක්කාලි".
+ * The name may sit inside a longer name such as "Tomato (round)" or "Beans, Tomato".
+ */
+export function cropByName(name: string | undefined): GuideCrop | undefined {
+  const text = name?.trim().toLowerCase();
+  if (!text || text.length < 3) return undefined;
+  return GUIDE_CROPS.find((crop) => [crop.key.replace(/_/g, " "), ...Object.values(crop.names)].some((label) => {
+    const word = label.toLowerCase();
+    const at = text.indexOf(word);
+    // The name is a whole word of the text and may carry a short English ending: "chillies", "potatoes".
+    const rest = at < 0 ? null : text.slice(at + word.length);
+    return rest !== null && (at === 0 || !/\p{L}/u.test(text[at - 1])) && (rest === "" || /^[a-z]{1,2}(?=$|[^\p{L}])/u.test(rest) || !/\p{L}/u.test(rest[0]));
+  }));
+}
+
+/** An English word without its ending, so that "lesions" and "lesion", "yellowing" and "yellow" compare equal. */
+const stem = (word: string) => (/^[\p{Script=Latin}]+$/u.test(word) ? word.replace(/(?:ing|ies|es|ed|s)$/u, "") : word);
+
+/** English function words, and the words every description of a crop photo contains. They do not tell one problem from another. */
+const GENERIC_WORDS = new Set([
+  "with", "from", "have", "this", "that", "these", "those", "there", "their", "them", "then", "than", "they", "were", "when", "where",
+  "which", "while", "will", "would", "could", "should", "also", "some", "same", "only", "other", "others", "over", "under", "above",
+  "below", "between", "into", "along", "around", "across", "near", "both", "each", "every", "very", "well", "still", "about", "during",
+  "within", "without", "your", "main", "side", "show", "seen", "note", "clear", "close", "fine", "detail", "picture", "quality", "blurry",
+  "plant", "leaf", "crop", "field", "damage", "disease", "pest", "symptom", "possible", "possibly", "appear", "visible", "evidence",
+  "image", "photo", "affect", "likely", "severe", "sign", "surface", "area", "stage", "growth", "tissue", "stem", "part",
+  "leav", "look", "like",
+  "කොළ", "කොල", "පැළ", "පළිබෝධනය", "හානිය", "රෝගය", "රෝග", "බෝගය", "බෝග", "පෙන්නුම්", "ලක්ෂණ", "හැක",
+  "இலை", "செடி", "பயிர்", "நோய்", "பூச்சி", "பாதிப்பு", "அறிகுறி", "தெரியும்", "முடியும்",
+].map(stem));
+
+/** The words of a text that tell what was seen. Shared by the guide match and the document search. */
+export const tellingWords = (text: string): string[] =>
+  [...new Set((text.toLowerCase().match(/[\p{Script=Sinhala}\p{Script=Tamil}]+|[\p{L}]{3,}/gu) ?? []).map(stem))]
+    // Two letters are whole words in Sinhala and Tamil (කහ, அல்); an English word needs four.
+    .filter((word) => word.length >= (/^[^\p{Script=Latin}]/u.test(word) ? 2 : 4) && !GENERIC_WORDS.has(word));
+
+/**
+ * The entries of a guide that describe what was observed in a photo or written by a farmer. An entry
+ * scores one point for each of its words that the observations contain; the best entries are returned.
+ */
+export function matchingSections(guide: CropGuide, observations: string[], limit = 2): GuideSection[] {
+  const crop = GUIDE_CROPS.find((item) => item.key === guide.cropKey);
+  const wanted = new Set(tellingWords(observations.join(" ")));
+  for (const label of crop ? Object.values(crop.names) : []) wanted.delete(label.toLowerCase());
+  if (!wanted.size) return [];
+  const scored = guide.sections.map((section) => {
+    const text = `${section.title} ${section.lines.join(" ")}`.toLowerCase();
+    const hits = [...wanted].filter((word) => text.includes(word));
+    return { section, score: hits.length };
+  });
+  const best = Math.max(...scored.map((item) => item.score));
+  if (best < 1) return [];
+  return scored
+    .filter((item) => item.score >= Math.max(1, Math.ceil(best / 2)))
+    .sort((a, b) => b.score - a.score || a.section.index - b.section.index)
+    .slice(0, limit)
+    .map((item) => item.section);
+}
+
 /** One pest, disease or disorder entry of an official guide, in the language shown to the farmer. */
 export interface GuideSection {
   index: number;

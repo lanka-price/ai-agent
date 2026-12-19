@@ -14,6 +14,11 @@ const GOAL: Record<string, { en: string; si: string; ta: string }> = {
     si: "ලැබුණු තොරතුරු මූලාශ්‍ර සමඟ පරීක්ෂා කරමින් පවතී",
     ta: "கிடைத்த தகவல்கள் ஆதாரங்களுடன் சரிபார்க்கப்படுகின்றன",
   },
+  analyze_photo: {
+    en: "Reading the photo you sent",
+    si: "ඔබ එවූ ඡායාරූපය බලමින්",
+    ta: "நீங்கள் அனுப்பிய படம் பார்க்கப்படுகிறது",
+  },
   verify_relation: {
     en: "Checking that each relationship comes from one record",
     si: "සෑම සම්බන්ධයක්ම එක් වාර්තාවකින් එනවාද කියා පරීක්ෂා කරමින් පවතී",
