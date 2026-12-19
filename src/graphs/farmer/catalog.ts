@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { GUIDE_CROPS } from "./official-guides.js";
+import { AskFarmerSchema, PresentAnswerSchema } from "./presentation.js";
 import type { CapabilityGroup, FarmerToolSpec } from "./types.js";
 
 const commodity = z.string().min(2).describe("Crop name. Use the open card only when screenContextApplies is true.");
@@ -118,6 +120,29 @@ export const toolCatalog: FarmerToolSpec[] = [
     group: "IMAGE",
     description: "Find captioned images on official pages for a symptom, pest, or crop stage. Returns image URL, caption, and source page. An image is not a diagnosis.",
     schema: z.object({ query: z.string().min(3).max(300) }),
+  },
+  {
+    name: "read_crop_guide",
+    group: "RESEARCH",
+    description: "Read the official Department of Agriculture guide for a crop, in the farmer's language. Without section it returns the list of pest and disease entries, each with a one-line summary. Call it again with the entry's section number to read that entry in full: what to look for, control, the products and doses the guide recommends, and its photos. Section \"harvest\" gives harvesting and post-harvest handling. Choose the crop key by the name the farmer used: "
+      + GUIDE_CROPS.map((crop) => `${crop.key} = ${crop.names.en} / ${crop.names.si} / ${crop.names.ta}`).join("; ") + ".",
+    schema: z.object({
+      crop: z.enum(GUIDE_CROPS.map((crop) => crop.key) as [string, ...string[]]),
+      section: z.union([z.number().int().min(0).max(120), z.literal("harvest")]).optional()
+        .describe('Entry number from the list, or "harvest". Leave it out to get the list.'),
+    }),
+  },
+  {
+    name: "ask_farmer",
+    group: "RESEARCH",
+    description: "Ask the farmer one question before researching, when a fact that would change the answer is still missing. Write the question in the farmer's language and two to five short tappable options, each one concrete answer on its own (for example one crop, not a group of crops), most likely first. Never ask for something already said in the conversation.",
+    schema: AskFarmerSchema,
+  },
+  {
+    name: "present_answer",
+    group: "RESEARCH",
+    description: "Present the final answer once the research is sufficient. Lead with the direct answer to what the farmer asked, then short sections: what to do now as steps in order, treatment or control, recovery, where to get help. Add up to four fact tiles, pictures only from tool results, and what is not confirmed.",
+    schema: PresentAnswerSchema,
   },
   {
     name: "get_agriculture_lesson_evidence",

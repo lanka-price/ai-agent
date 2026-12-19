@@ -1,19 +1,116 @@
 import type { Claim } from "../../schemas/claim.js";
 import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
-import { unitsFromRecords } from "./evidence-scope.js";
-import { verifyAtomicClaims } from "../../claims/atomic.js";
+import { unitsFromRecords, type EvidenceUnit } from "./evidence-scope.js";
+import { verifyAtomicClaims, type AtomicClaim, type ClaimDecision } from "../../claims/atomic.js";
+import { answerText, type CheckedAnswer } from "./presentation.js";
 import { resetSemanticUsage, sameRecordEntailment, semanticEligible, semanticUsage } from "../../claims/semantic.js";
 import { isPriceFacts, officialPriceSentence, priceClaim, type PriceFacts } from "./price-answer.js";
 
-const DOSE = /\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\s*\/\s*(?:l|ha|acre|plant)/i;
+const DOSE = /\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\s*(?:\/|per)\s*(?:1\s*)?(?:l\b|litre|liter|ha\b|hectare|acre|plant)/i;
 const RAIN = /\d+(?:\.\d+)?\s*mm\b/i;
 const RUPEE = /(?:Rs\.?|රු\.?|ரூ\.?)\s*(\d[\d,]*(?:\.\d+)?)/gi;
 const ISO_DATE = /\d{4}-\d{2}-\d{2}/g;
-const ADVICE = /grow|plant|suited|recommend|harvest|maha|yala|මහ|යල/i;
+/** A sentence that puts a crop forward as the one to grow. */
+const RECOMMENDS_A_CROP = /\b(?:grow|growing|plant|planting|planted|recommend|recommended|recommendation|suited|suitable)\b|වවන්න|අගය කරයි|நடவு|பரிந்துரைக்க/i;
+/** "Do not grow X next to Y" is avoidance advice, not a crop suggestion. */
+const NEGATED = /\b(?:not|no|never|avoid|without|except|neither|nor)\b|නො|නැත|வேண்டாம்|கூடாது/i;
 const CROP_WORD = /beans|carrot|cabbage|leeks|potato|beet|chilli|chili|tomato|brinjal|onion|pumpkin|capsicum/i;
 
 function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+}
+
+/** Crops named in a text, lowercased. A crop the farmer named is not a suggestion the model added. */
+export function cropsIn(text: string): string[] {
+  return [...new Set((text.match(new RegExp(CROP_WORD, "gi")) ?? []).map((crop) => crop.toLowerCase()))];
+}
+
+type Unsupported = "price" | "dose" | "rain" | "date" | "crop" | "season" | "diagnosis";
+
+interface FactContext {
+  allowedPrices: Set<string>;
+  blob: string;
+  weatherOk: boolean;
+  /** Crops the farmer named. Advice about them is not a crop suggestion. */
+  mentioned: string[];
+}
+
+function factContext(records: ToolExecutionRecord[], mentioned: string[] = []): FactContext {
+  return { allowedPrices: priceNumbers(records), blob: evidenceBlob(records), weatherOk: records.some((record) => record.name === "get_weather_data" && record.envelope.status === "OK"), mentioned };
+}
+
+/** What a sentence states that no tool result supports. Empty when the sentence adds nothing unverified. */
+function unsupportedIn(sentence: string, ctx: FactContext): Unsupported[] {
+  const rupees = [...sentence.matchAll(RUPEE)].map((match) => match[1].replace(/,/g, ""));
+  if (rupees.some((value) => !ctx.allowedPrices.has(value) && !ctx.allowedPrices.has(String(Math.round(Number(value)))))) return ["price"];
+  if (DOSE.test(sentence) && !ctx.blob.toLowerCase().includes(sentence.match(DOSE)?.[0]?.toLowerCase() ?? "\u0000")) return ["dose"];
+  const problems: Unsupported[] = [];
+  if (RAIN.test(sentence) && !ctx.weatherOk) problems.push("rain");
+  if ((sentence.match(ISO_DATE) ?? []).some((date) => !ctx.blob.includes(date))) problems.push("date");
+  const missingCrop = !NEGATED.test(sentence) && RECOMMENDS_A_CROP.test(sentence) && cropsIn(sentence).some((crop) => !ctx.mentioned.includes(crop) && !ctx.blob.toLowerCase().includes(crop));
+  const seasonAsWeather = !ctx.weatherOk && /\bmaha\b|\byala\b/i.test(sentence) && /rain|wet|monsoon|වැස්ස|மழை/i.test(sentence);
+  if (missingCrop) problems.push("crop");
+  if (seasonAsWeather) problems.push("season");
+  return problems;
+}
+
+const NOTE_FOR: Record<Unsupported, Parameters<typeof note>[1]> = {
+  price: "price", dose: "dose", rain: "rain", date: "price", crop: "crop", season: "rain", diagnosis: "diagnosis",
+};
+
+export const NO_RECORD = {
+  en: "There is no verified record here for that part of the question.",
+  si: "මේ ප්‍රශ්නයට තහවුරු වාර්තාවක් මෙතැනින් ලැබුණේ නැහැ.",
+  ta: "இந்தக் கேள்விக்கு உறுதிப்படுத்தப்பட்ட பதிவு இங்கிருந்து கிடைக்கவில்லை.",
+} as const;
+
+function weatherNote(language: "en" | "si" | "ta"): string {
+  return language === "si"
+    ? "කාලගුණ දත්ත නොමැත. අද වර්ෂාව මේ පිළිතුරට ඇතුළත් නැහැ."
+    : language === "ta"
+      ? "வானிலை தரவு கிடைக்கவில்லை. இன்றைய மழை இந்த பதிலில் இல்லை."
+      : "Weather data is unavailable, so this does not use today's rainfall.";
+}
+
+/** A sentence that states a disease as established instead of as one possible cause. */
+// Only an assertion of certainty matches. "Spray only once the disease is confirmed" is advice and stays.
+const DIAGNOSIS_AS_FACT = /\bdefinitely\b|\bcertainly\b|\bundoubtedly\b|\bwithout (?:a )?doubt\b|\btested positive\b|\bconfirms? (?:the diagnosis|that)\b|\b(?:has|have) been diagnosed\b|\bis infected with\b|\bdiagnosis is confirmed\b|නිශ්චිතවම|නිසැකවම|ම තහවුරු වී ඇත|ඇති බව තහවුරු (?:වී|කර) ඇත|நிச்சயமாக|உறுதியாகவே|உறுதிப்படுத்தப்பட்டுள்ளது|நிச்சயம்/iu;
+const DISEASE_WORD = /\b(?:disease|blight|virus|mildew|mosaic|leaf curl|canker)\b|රෝග|වෛරස|நோய்|வைரஸ்/iu;
+/** "Spray Daconil", "apply NPK". The product must appear in a tool result. */
+const NAMED_PRODUCT = /\b(?:[Uu]se|[Ss]pray|[Aa]pply|[Dd]rench)\s+([A-Z][\w-]*)/g;
+/** A sentence that puts a statement on a source. Only these must match what a retrieved record says. */
+const ATTRIBUTED = /\b(?:according to|recommended by|the (?:guide|source|records?|reports?|bulletins?|department|data|archive|advisory)|(?:guide|bulletin|report|department|harti|records?|sources?|data) (?:says|said|states?|stated|reported|reports?|recommends?|recommended|lists?|listed|shows?|showed|advises?|advised|found|found))\b/i;
+/**
+ * A statement offered as a possibility rather than a fact ("one possible cause", "may", "if"). It is held to
+ * the measured-fact checks only: no record can be expected to state a possibility in the same words.
+ */
+const SOFT_HEDGE = /\b(?:possible|possibly|likely|unlikely|may|might|could|often|usually|sometimes|generally|typically|tends?|appears?|seems?|suggests?|one of|several|not confirmed|cannot confirm|whether|if)\b|විය හැක|ඇති|බොහෝ විට|සාමාන්‍යයෙන්|පෙනී|පෙන්වයි|හේතු කිහිපයක්|வாய்ப்பு|முடியும்|பெரும்பாலும்|பொதுவாக|தெரிகிறது|பல காரணங்கள்|என்றால்/iu;
+
+/** Written in Sinhala or Tamil. The claim checks read English wording, so these sentences get the fact checks only. */
+const LOCAL_SCRIPT = /[\u0D80-\u0DFF\u0B80-\u0BFF]{2,}/u;
+/** A place put in a zone, or one thing said to cause another. Two records never add up to this. */
+const STATES_A_RELATION = /\b(?:because|caused|cause of|due to|led to|resulted in|results in|so that|zone|up-country|upcountry|wet zone|dry zone|highland)\b/i;
+/** "Spray Daconil", "Use Product X", or a chemical by class. "Use your phone light" is not a treatment. */
+const NAMES_A_PRODUCT = /\b(?:[Uu]se|[Ss]pray|[Aa]pply|[Dd]rench)\s+[A-Z]\w*|\b(?:pesticid|insecticid|fungicid|herbicid|acaricid)\w*/;
+
+/**
+ * True for a sentence that must match a retrieved record: an English sentence that puts a statement on a
+ * source, places something in a zone, states a cause, or names a product, and does not already offer it as
+ * a possibility. Advice, a restatement of the farmer's situation and a hedged diagnosis are held to the
+ * measured-fact checks only.
+ */
+const mustMatchRecord = (sentence: string): boolean =>
+  !SOFT_HEDGE.test(sentence) && !LOCAL_SCRIPT.test(sentence) && (ATTRIBUTED.test(sentence) || STATES_A_RELATION.test(sentence) || NAMES_A_PRODUCT.test(sentence));
+
+/**
+ * Writes the direct answer back from the kept sentences. A sentence that must match a record and does not
+ * is dropped whole: keeping only its supported fragments leaves the farmer with a broken sentence.
+ */
+function keptSummary(sentences: string[], decisions: ClaimDecision[]): string {
+  return sentences.filter((sentence, index) => {
+    const related = decisions.filter((decision) => decision.claim.sentenceIndex === index);
+    return !related.length || related.every((decision) => decision.verdict === "SUPPORTED") || !mustMatchRecord(sentence);
+  }).join(" ").trim();
 }
 
 function numbersIn(value: unknown, into: Set<string>, key?: string): void {
@@ -57,7 +154,7 @@ function latestOfficialPrice(records: ToolExecutionRecord[]): PriceFacts | undef
   return undefined;
 }
 
-function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop" | "relation"): string {
+function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop" | "relation" | "diagnosis"): string {
   const copy = {
     en: {
       price: "A rupee figure was removed because it was not in the official price record.",
@@ -66,6 +163,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       budget: "The assistant stopped because it reached its step limit. What follows uses only the records already retrieved.",
       crop: "A crop suggestion was removed because that crop was not in the retrieved records.",
       relation: "A relationship was removed because no single record states it. Separate records were not joined into a new fact.",
+      diagnosis: "A sentence that stated a diagnosis as certain was removed. Symptoms alone cannot confirm it.",
     },
     si: {
       price: "නිල මිල වාර්තාවේ නැති රුපියල් අගයක් ඉවත් කළා.",
@@ -74,6 +172,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       budget: "පියවර සීමාව නිසා නැවතුණා. දැනට ලැබුණු වාර්තා පමණයි.",
       crop: "ලැබුණු වාර්තාවල නැති බෝග යෝජනාවක් ඉවත් කළා.",
       relation: "එක් වාර්තාවක නැති සම්බන්ධයක් ඉවත් කළා. වෙන වෙනම වාර්තා එකට ගලපන්නේ නැහැ.",
+      diagnosis: "රෝගය නිශ්චිතව ඇතැයි කී වාක්‍යයක් ඉවත් කළා. ලක්ෂණ පමණක් රෝගය තහවුරු කරන්නේ නැහැ.",
     },
     ta: {
       price: "அதிகாரப்பூர்வ பதிவில் இல்லாத ரூபாய் தொகை நீக்கப்பட்டது.",
@@ -82,6 +181,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       budget: "படி வரம்பை அடைந்ததால் நிறுத்தப்பட்டது. ஏற்கெனவே பெற்ற பதிவுகள் மட்டும்.",
       crop: "பெற்ற பதிவுகளில் இல்லாத பயிர் பரிந்துரை நீக்கப்பட்டது.",
       relation: "ஒரு பதிவில் இல்லாத தொடர்பு நீக்கப்பட்டது. தனி பதிவுகள் இணைக்கப்படவில்லை.",
+      diagnosis: "நோய் உறுதியாக உள்ளது என்று கூறிய வாக்கியம் நீக்கப்பட்டது. அறிகுறிகள் மட்டும் நோயை உறுதிப்படுத்தாது.",
     },
   } as const;
   return copy[language][kind];
@@ -128,63 +228,55 @@ function documentLimitations(records: ToolExecutionRecord[], language: "en" | "s
   return notes;
 }
 
-export async function groundAnswer(
-  draft: string,
-  records: ToolExecutionRecord[],
-  language: "en" | "si" | "ta"
-): Promise<{ text: string; limitations: string[]; claims: Claim[]; evidence: Array<{ id: string; source?: string; note: string }>; semantic: ReturnType<typeof semanticUsage> }> {
-  const allowedPrices = priceNumbers(records);
-  const blob = evidenceBlob(records);
-  const units = unitsFromRecords(records);
-  const weatherOk = records.some((record) => record.name === "get_weather_data" && record.envelope.status === "OK");
-  const limitations: string[] = [];
-  const kept: string[] = [];
+type Grounding = {
+  text: string;
+  limitations: string[];
+  claims: Claim[];
+  evidence: Array<{ id: string; source?: string; note: string }>;
+  semantic: ReturnType<typeof semanticUsage>;
+};
 
-  for (const sentence of sentences(draft)) {
-    const rupees = [...sentence.matchAll(RUPEE)].map((match) => match[1].replace(/,/g, ""));
-    const badPrice = rupees.some((value) => !allowedPrices.has(value) && !allowedPrices.has(String(Math.round(Number(value)))));
-    const badDose = DOSE.test(sentence) && !blob.toLowerCase().includes(sentence.match(DOSE)?.[0]?.toLowerCase() ?? "\u0000");
-    const badRain = RAIN.test(sentence) && !weatherOk;
-    const dates = sentence.match(ISO_DATE) ?? [];
-    const badDate = dates.some((date) => !blob.includes(date));
-    const namedCrops = sentence.match(new RegExp(CROP_WORD, "gi")) ?? [];
-    const missingCrop = ADVICE.test(sentence) && namedCrops.some((crop) => !blob.toLowerCase().includes(crop.toLowerCase()));
-    const seasonAsWeather = !weatherOk && /\bmaha\b|\byala\b/i.test(sentence) && /rain|wet|monsoon|වැස්ස|மழை/i.test(sentence);
-    if (badPrice) {
-      limitations.push(note(language, "price"));
-      continue;
-    }
-    if (badDose) {
-      limitations.push(note(language, "dose"));
-      continue;
-    }
-    if (badRain || badDate) {
-      if (badRain) limitations.push(note(language, "rain"));
-      if (badDate) limitations.push(note(language, "price"));
-      continue;
-    }
-    if (missingCrop || seasonAsWeather) {
-      limitations.push(note(language, missingCrop ? "crop" : "rain"));
-      continue;
-    }
-    kept.push(sentence);
-  }
-
-  resetSemanticUsage();
+/** Lets the entailment check confirm a claim the record matching could not. Shared by both grounding paths. */
+function entailmentUpgrade(records: ToolExecutionRecord[]) {
   let modelBudget = records.some(({ name }) => name === "investigate_crop_problem") ? 2 : 4;
-  const atomic = await verifyAtomicClaims(kept.join(" "), units, async (claim, allUnits, decision) => {
+  return async (claim: AtomicClaim, allUnits: EvidenceUnit[], decision: ClaimDecision): Promise<ClaimDecision> => {
     if (!semanticEligible(claim) || modelBudget <= 0) return decision;
     const judged = await sameRecordEntailment(claim, allUnits, modelBudget);
     modelBudget -= judged.modelCalls;
     if (judged.verdict === "UNCHANGED") return decision;
     return {
       ...decision,
-      verdict: judged.verdict === "SUPPORTED" ? "SUPPORTED" : "CONTRADICTED",
-      tier: 3,
+      verdict: judged.verdict === "SUPPORTED" ? ("SUPPORTED" as const) : ("CONTRADICTED" as const),
+      tier: 3 as const,
       evidenceIds: judged.evidenceId ? [judged.evidenceId] : [],
       reason: judged.reason,
     };
-  });
+  };
+}
+
+export async function groundAnswer(
+  draft: string,
+  records: ToolExecutionRecord[],
+  language: "en" | "si" | "ta",
+  options: { mentionedCrops?: string[] } = {}
+): Promise<Grounding> {
+  const ctx = factContext(records, options.mentionedCrops);
+  const units = unitsFromRecords(records);
+  const weatherOk = ctx.weatherOk;
+  const limitations: string[] = [];
+  const kept: string[] = [];
+
+  for (const sentence of sentences(draft)) {
+    const problems = unsupportedIn(sentence, ctx);
+    if (problems.length) {
+      problems.forEach((problem) => limitations.push(note(language, NOTE_FOR[problem])));
+      continue;
+    }
+    kept.push(sentence);
+  }
+
+  resetSemanticUsage();
+  const atomic = await verifyAtomicClaims(kept.join(" "), units, entailmentUpgrade(records));
   if (atomic.dropped) limitations.push(note(language, "relation"));
   const official = latestOfficialPrice(records);
   let text = atomic.text.trim();
@@ -199,21 +291,10 @@ export async function groundAnswer(
   if (!text && official) text = officialPriceSentence(official, language);
   const weatherMissing = records.some((record) => record.name === "get_weather_data" && record.envelope.status === "UNAVAILABLE");
   if (weatherMissing && !/unavailable|නොමැත|கிடைக்கவில்லை/i.test(text)) {
-    const weatherNote = language === "si"
-      ? "කාලගුණ දත්ත නොමැත. අද වර්ෂාව මේ පිළිතුරට ඇතුළත් නැහැ."
-      : language === "ta"
-        ? "வானிலை தரவு கிடைக்கவில்லை. இன்றைய மழை இந்த பதிலில் இல்லை."
-        : "Weather data is unavailable, so this does not use today's rainfall.";
-    text = `${text} ${weatherNote}`.trim();
-    limitations.push(weatherNote);
+    text = `${text} ${weatherNote(language)}`.trim();
+    limitations.push(weatherNote(language));
   }
-  if (!text) {
-    text = language === "si"
-      ? "මේ ප්‍රශ්නයට තහවුරු වාර්තාවක් මෙතැනින් ලැබුණේ නැහැ."
-      : language === "ta"
-        ? "இந்தக் கேள்விக்கு உறுதிப்படுத்தப்பட்ட பதிவு இங்கிருந்து கிடைக்கவில்லை."
-        : "There is no verified record here for that part of the question.";
-  }
+  if (!text) text = NO_RECORD[language];
   for (const line of documentLimitations(records, language)) {
     limitations.push(line);
     if (!text.includes(line)) text = `${text} ${line}`.trim();
@@ -226,6 +307,116 @@ export async function groundAnswer(
     note: record.envelope.status,
   })));
   return { text, limitations: [...new Set(limitations)], claims, evidence, semantic: semanticUsage() };
+}
+
+/**
+ * Checks a presented answer line by line so its layout survives. A measured value no tool returned, a
+ * product no source named, or a diagnosis stated as certain is removed everywhere. In addition, a sentence
+ * that puts a statement on a source is removed when no retrieved record states it. Advice, a restatement of
+ * the farmer's situation and a hedged diagnosis stay.
+ */
+export async function groundPresentation(
+  answer: CheckedAnswer,
+  records: ToolExecutionRecord[],
+  language: "en" | "si" | "ta",
+  options: { mentionedCrops?: string[] } = {}
+): Promise<{ answer: CheckedAnswer; limitations: string[]; claims: Claim[]; evidence: Grounding["evidence"]; semantic: Grounding["semantic"] }> {
+  const ctx = factContext(records, options.mentionedCrops);
+  const blob = ctx.blob.toLowerCase();
+  const limitations: string[] = [];
+  const adviceProblem = (sentence: string): Unsupported[] => {
+    const problems = unsupportedIn(sentence, ctx);
+    if (DIAGNOSIS_AS_FACT.test(sentence) && DISEASE_WORD.test(sentence)) problems.push("diagnosis");
+    // A capitalised word after "spray", "use" or "apply" reads as a product name.
+    for (const [, product] of sentence.matchAll(NAMED_PRODUCT)) {
+      if (!blob.includes(product.toLowerCase())) {
+        problems.push("dose");
+        break;
+      }
+    }
+    return problems;
+  };
+
+  // The direct answer gets every check a step gets; a sentence that puts something on a source must also match it.
+  const asked = answer.summary.flatMap((line) => sentences(line)).filter((sentence) => {
+    const problems = adviceProblem(sentence);
+    problems.forEach((problem) => limitations.push(note(language, NOTE_FOR[problem])));
+    return problems.length === 0;
+  });
+  const strict = entailmentUpgrade(records);
+  const upgrade = async (claim: AtomicClaim, allUnits: EvidenceUnit[], decision: ClaimDecision): Promise<ClaimDecision> =>
+    mustMatchRecord(asked[claim.sentenceIndex] ?? "") ? strict(claim, allUnits, decision) : decision;
+  resetSemanticUsage();
+  const atomic = asked.length ? await verifyAtomicClaims(asked.join(" "), unitsFromRecords(records), upgrade) : { decisions: [], dropped: 0 };
+  if (atomic.decisions.some((decision) => decision.verdict !== "SUPPORTED" && mustMatchRecord(asked[decision.claim.sentenceIndex] ?? ""))) {
+    limitations.push(note(language, "relation"));
+  }
+  const direct = keptSummary(asked, atomic.decisions);
+  const summary = direct ? [direct] : [];
+
+  const sections = answer.sections.map((section) => ({
+    title: section.title,
+    lines: section.lines.flatMap((line) => {
+      const kept = sentences(line).filter((sentence) => {
+        const problems = adviceProblem(sentence);
+        problems.forEach((problem) => limitations.push(note(language, NOTE_FOR[problem])));
+        return problems.length === 0;
+      });
+      return kept.length ? [kept.join(" ")] : [];
+    }),
+  })).filter((section) => section.lines.length);
+
+  const checked: CheckedAnswer = {
+    ...answer,
+    summary,
+    sections,
+    limitations: answer.limitations.filter((line) => sentences(line).every((sentence) => unsupportedIn(sentence, ctx).length === 0)),
+  };
+  const text = answerText(checked);
+  const official = latestOfficialPrice(records);
+  if (records.some((record) => record.name === "get_weather_data" && record.envelope.status === "UNAVAILABLE") && !/unavailable|නොමැත|கிடைக்கவில்லை/i.test(text)) {
+    limitations.push(weatherNote(language));
+  }
+  for (const line of documentLimitations(records, language)) limitations.push(line);
+  if (!text) limitations.push(NO_RECORD[language]);
+  const claims = official && text.includes(String(official.modalPrice)) ? [priceClaim(official)] : [];
+  const evidence = records.flatMap((record) => (record.envelope.evidenceRefs ?? []).map((id) => ({
+    id,
+    source: record.name,
+    note: record.envelope.status,
+  })));
+  return { answer: checked, limitations: [...new Set(limitations)], claims, evidence, semantic: semanticUsage() };
+}
+
+/**
+ * A plain-text answer to a research question, checked like a presented one. Advice stays. A sentence about
+ * a source, a place and a zone, a cause, or a named product is removed when no retrieved record states it.
+ */
+export async function groundResearchText(
+  draft: string,
+  records: ToolExecutionRecord[],
+  language: "en" | "si" | "ta",
+  options: { mentionedCrops?: string[] } = {}
+): Promise<Grounding> {
+  const result = await groundPresentation(
+    { summary: draft.split(/\n+/).map((line) => line.trim()).filter(Boolean), sections: [], metrics: [], images: [], limitations: [] },
+    records, language, options,
+  );
+  let text = answerText(result.answer);
+  const weatherMissing = records.some((record) => record.name === "get_weather_data" && record.envelope.status === "UNAVAILABLE");
+  if (weatherMissing && !/unavailable|නොමැත|கிடைக்கவில்லை/i.test(text)) {
+    text = `${text} ${weatherNote(language)}`.trim();
+  }
+  for (const line of documentLimitations(records, language)) {
+    if (!text.includes(line)) text = `${text} ${line}`.trim();
+  }
+  return {
+    text: text || NO_RECORD[language],
+    limitations: result.limitations,
+    claims: result.claims,
+    evidence: result.evidence,
+    semantic: result.semantic,
+  };
 }
 
 export function budgetLimitation(language: "en" | "si" | "ta"): string {

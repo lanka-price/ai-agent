@@ -55,6 +55,46 @@ function directionLabel(change: number, language: Language): string {
   return direction === "up" ? "higher" : direction === "down" ? "lower" : "about the same";
 }
 
+function seasonSentence(data: Record<string, unknown>, language: Language): string | undefined {
+  const start = text(data.lastYearStart);
+  const end = text(data.lastYearEnd);
+  if (!start || !end) return undefined;
+  const formatter = new Intl.DateTimeFormat(language === "si" ? "si-LK" : language === "ta" ? "ta-LK" : "en-GB", {
+    timeZone: "UTC", day: "numeric", month: "short", year: "numeric",
+  });
+  const range = (from: unknown, to: unknown) => `${formatter.format(new Date(String(from)))} – ${formatter.format(new Date(String(to)))}`;
+  const recent = num(data.recentMean);
+  const earlier = num(data.earlierMean);
+  const unit = text(data.unit) ?? "kg";
+  const priorRange = range(start, end);
+  const missing = language === "si" ? `${priorRange} සඳහා මේ තොග මිල මාලාවේ වාර්තා නැහැ.` :
+    language === "ta" ? `${priorRange} காலத்திற்கு இந்த மொத்த விலைத் தொடரில் பதிவுகள் இல்லை.` :
+      `There are no records in this wholesale price series for ${priorRange}.`;
+  const countLabel = language === "si" ? "වාර්තා" : language === "ta" ? "பதிவுகள்" : "reports";
+  const period = (from: unknown, to: unknown, mean: number, count: unknown) =>
+    `${range(from, to)} · ${formatRupees(mean, unit)} (${count} ${countLabel})`;
+  const headline = `${data.commodity} · ${data.market} · ${data.source}`;
+  const lines = [headline];
+  if (!data.lastYearCount) lines.push(missing);
+  if (recent !== undefined) {
+    const label = language === "si" ? "අවසන් දින 30" : language === "ta" ? "கடைசி 30 நாட்கள்" : "Last 30 days";
+    lines.push(`${label} · ${period(data.recentStart, data.recentEnd, recent, data.recentCount)}`);
+  }
+  if (earlier !== undefined) {
+    const lastYear = data.comparison === "year";
+    const label = language === "si" ? (lastYear ? "ගිය වසරේ එම කාලය" : "ඊට පෙර දින 30") :
+      language === "ta" ? (lastYear ? "கடந்த ஆண்டின் இதே காலம்" : "அதற்கு முந்தைய 30 நாட்கள்") :
+        lastYear ? "Same period last year" : "Previous 30 days";
+    lines.push(`${label} · ${period(data.earlierStart, data.earlierEnd, earlier, data.earlierCount)}`);
+    const change = num(data.changePercent);
+    if (change !== undefined) {
+      const diff = language === "si" ? "සාමාන්‍ය මිලේ වෙනස" : language === "ta" ? "சராசரி விலை மாற்றம்" : "Change in average price";
+      lines.push(`${diff} · ${change > 0 ? "+" : ""}${change}%`);
+    }
+  }
+  return lines.join("\n\n");
+}
+
 function comparisonSentence(data: Record<string, unknown>, language: Language): string | undefined {
   const recent = num(data.recentMean);
   const earlier = num(data.earlierMean);
@@ -121,6 +161,11 @@ function missingSentence(record: ToolRecord, language: Language): string {
   const unknown = /^Unknown market:\s*(.+)$/i.exec(warning);
   const commodity = text(record.args.commodity) ?? "that crop";
   const market = text(record.args.market);
+  if (record.envelope.status === "ERROR" || record.envelope.status === "UNAVAILABLE") {
+    if (language === "si") return "දැනට මිල වාර්තා ලබාගැනීමට නොහැකියි. නැවත උත්සාහ කරන්න.";
+    if (language === "ta") return "இப்போது விலைப் பதிவுகளைப் பெற முடியவில்லை. மீண்டும் முயற்சிக்கவும்.";
+    return "I couldn't load the price records. Please try again.";
+  }
   if (unknown) {
     const named = unknown[1];
     if (language === "si") return `${named} යනු මිල වාර්තාවල ඇති වෙළඳපොළක් නොවේ. ${commodity} සඳහා එහි තහවුරු මිලක් නැත.`;
@@ -141,7 +186,7 @@ function missingSentence(record: ToolRecord, language: Language): string {
         ? `${market} හි ${commodity} සඳහා තහවුරු මිල වාර්තාවක් නැත.`
         : `${commodity} සඳහා තහවුරු මිල වාර්තාවක් නැත.`;
     }
-    return warning;
+    return `${market ? `${market} හි ` : ""}${commodity} සඳහා මේ කාලයේ තහවුරු මිල වාර්තා ලැබුණේ නැහැ.`;
   }
   if (language === "ta") {
     if (!warning || isGenericNoData(warning)) {
@@ -149,7 +194,7 @@ function missingSentence(record: ToolRecord, language: Language): string {
         ? `${market} சந்தையில் ${commodity}க்கு உறுதிப்படுத்தப்பட்ட விலைப் பதிவு இல்லை.`
         : `${commodity}க்கு உறுதிப்படுத்தப்பட்ட விலைப் பதிவு இல்லை.`;
     }
-    return warning;
+    return `${market ? `${market} சந்தையில் ` : ""}${commodity}க்கு இந்தக் காலத்தில் உறுதிப்படுத்தப்பட்ட விலைப் பதிவுகள் கிடைக்கவில்லை.`;
   }
   return warning || `No verified price record is available for ${commodity}.`;
 }
@@ -158,8 +203,10 @@ function missingSentence(record: ToolRecord, language: Language): string {
 export function spokenPriceAnalysis(records: ToolRecord[], language: Language): string | undefined {
   const record = [...records].reverse().find((item) => PRICE_ANSWER_TOOLS.has(item.name));
   if (!record) return undefined;
-  if (record.envelope.status !== "OK") return missingSentence(record, language);
   const data = row(record.envelope.data);
+  const season = record.name === "compare_periods" ? seasonSentence(data, language) : undefined;
+  if (season) return season;
+  if (record.envelope.status !== "OK") return missingSentence(record, language);
   if (record.name === "get_market_statistics") return statisticsSentence(data, language);
   if (record.name === "compare_periods") return comparisonSentence(data, language);
   const price = num(data.modalPrice);

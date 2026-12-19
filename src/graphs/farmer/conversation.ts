@@ -26,7 +26,7 @@ const SESSION_TTL_MS = 30 * 60_000;
 
 const CULTIVATION = /grow|plant|cultivat|what vegetables|වවන්න|වගා|பயிரிட|வளர்க்க/i;
 const UNUSUAL = /unusual|අසාමාන්‍ය|අසාමානය|அசாதாரண|^is (?:that|this|it) high[?.!]*$/i;
-const YEAR = /last year|previous year|year ago|year-over-year|පසුගිය වසර|කලින් වසර|ගිය වසර|கடந்த ஆண்டு|சென்ற ஆண்டு/i;
+const YEAR = /last year|previous year|year ago|year-over-year|පසුගිය වසර|කලින් වසර|ගිය වසර|ගිය අවුරුද්ද|கடந்த ஆண்டு|சென்ற ஆண்டு/i;
 const RECENT = /last month|previous month|higher than|lower than|පසුගිය මාස|කලින් මාස|கடந்த மாதம்|\bkalin mase ekka compare karanna\b/i;
 
 export function priceAnalysisKind(message: string): AnalysisKind {
@@ -123,7 +123,7 @@ export function resolveFocus(message: string, screen?: ScreenContext, sessionId?
 export function priceFollowup(message: string, focus: ResolvedFocus) {
   if (!focus.commodity || !focus.market) return undefined;
   const text = message.trim().replace(/[?.!]+$/u, "").trim();
-  if (!/^(?:(?:compared? (?:with|to) )?(?:last year|last month)|is (?:this|that|it) (?:unusual|high)|මෙය අසාමාන්‍යද|පසුගිය වසරට සාපේක්ෂව මෙය කෙසේද|kalin mase ekka compare karanna)$/iu.test(text)) return undefined;
+  if (!/^(?:(?:(?:how does (?:this|that|it) )?compared? (?:with|to) )?(?:last year|last month)|is (?:this|that|it) (?:unusual|high)|මෙය අසාමාන්‍යද|පසුගිය වසරට සාපේක්ෂව මෙය කෙසේද|கடந்த ஆண்டுடன் ஒப்பிடும்போது இது எப்படி உள்ளது|kalin mase ekka compare karanna)$/iu.test(text)) return undefined;
   const analysis = focus.analysis;
   if (analysis === "none") return undefined;
   return {

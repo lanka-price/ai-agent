@@ -170,9 +170,24 @@ export function documentedCropFieldCheck(language: ToolContext["language"], prob
     && /tomato yellow leaf curl virus/i.test(text) && /transmitted by whiteflies/i.test(text)
     && /upward curling of leaves/i.test(text) && /yellow \(chlorotic\) leaf margins/i.test(text));
   if (tomatoCurl) {
-    if (language === "si") return "තක්කාලි කොළ ඉහළට රැලි වී දාර කහ වෙනවා නම්, සුදු මැස්සන් බෝ කරන කොළ රැලි වීමේ වෛරසය එක් විය හැකි හේතුවක්. මේ ලක්ෂණවලින් පමණක් එය තහවුරු කරන්න බැහැ. අද අලුත් කොළවල දාර සහ යට පැත්ත බලන්න. ඒවා ළඟ ඇති නිරෝගී පැළයක කොළ එක්ක සසඳා ඡායාරූප ගන්න.";
-    if (language === "ta") return "தக்காளி இலைகள் மேல்நோக்கிச் சுருண்டு ஓரங்கள் மஞ்சளானால், வெள்ளை ஈ பரப்பும் மஞ்சள் இலைச்சுருள் வைரஸ் ஒரு சாத்தியமான காரணம். அறிகுறிகள் மட்டும் நோயை உறுதிப்படுத்தாது. இன்று இளம் இலைகளின் ஓரங்களையும் அடிப்பக்கத்தையும் பாருங்கள். அருகிலுள்ள ஆரோக்கியமான செடியுடன் ஒப்பிட்டு படமெடுங்கள்.";
-    return "Tomato yellow leaf curl virus, which whiteflies can spread, is one possible cause when leaves curl upward and the margins turn yellow. The symptoms alone cannot confirm it. Today, check the edges and undersides of young leaves, compare them with a healthy plant and photograph what you find.";
+    const checks = {
+      en: "Tomato yellow leaf curl virus, which whiteflies can spread, is one possible cause when leaves curl upward and the margins turn yellow. Use your phone light to check the undersides of young leaves. Compare affected and healthy plants and photograph what you see.",
+      si: "තක්කාලි කොළ ඉහළට රැලි වී දාර කහ වෙනවා නම්, සුදු මැස්සන් බෝ කරන කොළ රැලි වීමේ වෛරසය එක් විය හැකි හේතුවක්. දුරකථනයේ ආලෝකයෙන් අලුත් කොළවල යට පැත්ත බලන්න. නිරෝගී පැළයක් එක්ක සසඳා ඡායාරූප ගන්න.",
+      ta: "தக்காளி இலைகள் மேல்நோக்கிச் சுருண்டு ஓரங்கள் மஞ்சளானால், வெள்ளை ஈ பரப்பும் மஞ்சள் இலைச்சுருள் வைரஸ் ஒரு சாத்தியமான காரணம். கைப்பேசி விளக்கில் இளம் இலைகளின் அடிப்பக்கத்தைப் பாருங்கள். ஆரோக்கியமான செடியுடன் ஒப்பிட்டு படம் எடுங்கள்.",
+    };
+    const sanitation = blocks.some(({ url, text }) => url === "https://doa.gov.lk/hordi-crop-tomato/" &&
+      /weed|crop debris/i.test(text) && /yellow leaf curl/i.test(text));
+    const prevention = {
+      en: "For prevention, the guide recommends clearing weeds and old crop debris.",
+      si: "වැළැක්වීමට වල් පැළ සහ පැරණි බෝග අවශේෂ ඉවත් කිරීමට මාර්ගෝපදේශය නිර්දේශ කරයි.",
+      ta: "தடுப்புக்காகக் களைகளையும் பழைய பயிர்க் கழிவுகளையும் அகற்ற வழிகாட்டி பரிந்துரைக்கிறது.",
+    };
+    const confirmation = {
+      en: "If damage is spreading or you are considering a treatment, show the photos to your local agricultural instructor before spraying.",
+      si: "හානිය පැතිරෙනවා නම් හෝ ප්‍රතිකාරයක් ගැන හිතනවා නම් ඉසීමට පෙර ප්‍රදේශයේ කෘෂිකර්ම උපදේශකට ඡායාරූප පෙන්වන්න.",
+      ta: "பாதிப்பு பரவினால் அல்லது மருந்திட எண்ணினால், தெளிப்பதற்கு முன் படங்களை உள்ளூர் வேளாண்மை ஆலோசகரிடம் காட்டுங்கள்.",
+    };
+    return [checks[language], ...(sanitation ? [prevention[language]] : []), confirmation[language]].join(" ");
   }
   const chilliCurl = blocks.some(({ url, text }) => url === "https://doa.gov.lk/field-crops-chilli-si/"
     && ["කොඩවීම", "සුදු මැස්ස", "පැළ මැක්ක", "කුඩිත්ත", "මයිටාව"].every((term) => text.includes(term)));

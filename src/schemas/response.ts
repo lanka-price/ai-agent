@@ -250,7 +250,8 @@ export type ClarificationOption = z.infer<typeof ClarificationOptionSchema>;
 export const ClarificationResponseSchema = z.object({
   type: z.literal("clarification"),
   language: LanguageSchema,
-  entityType: z.enum(["commodity", "market"]),
+  // "situation" is a guidance question from the Ask dialogue (disaster, crop problem, harvest).
+  entityType: z.enum(["commodity", "market", "situation"]),
   query: z.string(),
   message: z.string(),
   options: z.array(ClarificationOptionSchema),

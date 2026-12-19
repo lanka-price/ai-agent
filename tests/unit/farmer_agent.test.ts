@@ -65,6 +65,33 @@ describe("farmer agent", () => {
     expect(year.toolTrace).toEqual(["compare_periods"]);
   });
 
+  it.each([
+    ["en", "How does this compare with last year?"],
+    ["si", "පසුගිය වසරට සාපේක්ෂව මෙය කෙසේද?"],
+    ["ta", "கடந்த ஆண்டுடன் ஒப்பிடும்போது இது எப்படி உள்ளது?"],
+  ] as const)("anchors the %s seasonal prompt to the displayed quote", async (language, message) => {
+    const output = await runFarmerAgent({
+      message, language, screen: { commodityName: "Tomato", marketName: "Nuwaraeliya", observedDate: "2026-12-16", unit: "Rs/kg" },
+    }, {
+      chat: { decide: async () => { throw new Error("The chart comparison should be deterministic"); } },
+      tools: { call: async (name, args) => {
+        expect(name).toBe("compare_periods");
+        expect(args).toMatchObject({ commodity: "Tomato", market: "Nuwaraeliya", span: "year", date: "2026-12-16", unit: "Rs/kg" });
+        return { status: "OK", meta: { tool: name, latencyMs: 1 }, data: {
+          commodity: "Tomato", market: "Nuwaraeliya", source: "HARTI", unit: "Rs/kg",
+          recentMean: 480, recentStart: "2026-11-17", recentEnd: "2026-12-16", recentCount: 20,
+          comparison: "previous30", lastYearStart: "2025-11-17", lastYearEnd: "2025-12-16", lastYearCount: 0,
+          earlierMean: 510, earlierStart: "2026-10-18", earlierEnd: "2026-11-16", earlierCount: 20, changePercent: -5.88,
+        } };
+      } },
+    });
+    expect(output.response).toMatchObject({ type: "answer", language, content: expect.stringContaining("Rs. 510/kg") });
+    if (output.response.type === "answer") {
+      expect(output.response.content).toContain("2025");
+      expect(output.response.content).not.toContain("No wholesale");
+    }
+  });
+
   it("reuses an identical tool result and reports an observed weather reading", async () => {
     let decisions = 0;
     let weatherCalls = 0;

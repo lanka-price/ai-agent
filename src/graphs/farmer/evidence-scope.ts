@@ -161,6 +161,22 @@ export function unitsFromRecord(record: ToolExecutionRecord): EvidenceUnit[] {
     }];
   }
 
+  if (record.name === "read_crop_guide") {
+    // One official guide entry, or its harvest section. Each line is a fact that entry can support.
+    const section = asRecord(data.section) ?? asRecord(data.harvest);
+    const lines = Array.isArray(section?.lines) ? section.lines : [];
+    return lines.filter((line): line is string => typeof line === "string" && line.trim().length > 0).slice(0, 10).map((line, index) => ({
+      id: `${record.id}:line${index}`,
+      tool: record.name,
+      text: line,
+      entities: [],
+      dimensions: dimensionsForText(line),
+      geographicScope: [],
+      authorityDomains: ["cultivation"],
+      source: "Department of Agriculture, Sri Lanka",
+    }));
+  }
+
   if (Array.isArray(data.blocks)) return blockUnits(record, data.blocks);
   if (Array.isArray(data.pages)) {
     return data.pages.slice(0, 4).map((item, index) => {
@@ -294,11 +310,24 @@ export function foldToolContent(content: string): string {
         direction?: string;
         note?: string;
         location?: string;
+        section?: { index?: number; title?: string; lines?: unknown[]; images?: string[] };
+        harvest?: { lines?: unknown[] };
+        sections?: Array<{ index?: number; title?: string }>;
       };
     };
     const data = parsed.data ?? {};
     const facts = (data.blocks ?? []).slice(0, 2).map((block) => ({ id: block.id, summary: semanticSummary(String(block.text ?? "")) }));
     const titles = (data.candidates ?? []).slice(0, 3).map((candidate) => candidate.title).filter(Boolean);
+    // An official guide entry stays readable once it is old: it is the evidence a later step cites.
+    const entry = data.section ? {
+      section: {
+        index: data.section.index,
+        title: data.section.title,
+        lines: (data.section.lines ?? []).slice(0, 6).map((line) => semanticSummary(String(line ?? ""))),
+        images: data.section.images,
+      },
+    } : Array.isArray(data.harvest?.lines) ? { harvest: { lines: data.harvest.lines.slice(0, 4).map((line) => semanticSummary(String(line ?? ""))) } } : {};
+    const entries = Array.isArray(data.sections) ? { sections: data.sections.map((section) => ({ index: section.index, title: section.title })) } : {};
     return JSON.stringify({
       status: parsed.status,
       meta: parsed.meta,
@@ -309,6 +338,8 @@ export function foldToolContent(content: string): string {
         direction: data.direction,
         note: data.note,
         location: data.location,
+        ...entry,
+        ...entries,
       },
       facts,
       titles,

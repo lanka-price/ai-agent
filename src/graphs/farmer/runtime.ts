@@ -9,9 +9,19 @@ import { runFarmerAgent } from "./graph.js";
 import { productionTools } from "./production-tools.js";
 import { isPriceReasonQuestion } from "./price-movement.js";
 import { explicitPriceTarget, spotCommodity } from "./references.js";
+import { answersPendingQuestion, recallCase, type AnswerLanguage } from "./research-case.js";
 import type { EvidenceExcerpt, JudgedRelevance, RetrievalNeed } from "./relevance.js";
 import { answerLanguage, FarmerUnderstandingSchema, withSessionLocation, type FarmerUnderstanding } from "./understanding.js";
-import { CAPABILITY_GROUPS, type CapabilityGroup, type FarmerInput, type FarmerOutput, type ToolCallingChat } from "./types.js";
+import { CAPABILITY_GROUPS, DEFAULT_BUDGETS, type CapabilityGroup, type FarmerBudgets, type FarmerInput, type FarmerOutput, type ToolCallingChat } from "./types.js";
+
+/** A research turn reads more than a price lookup: a guide, an entry of it, a source, a picture. */
+const RESEARCH_BUDGETS: FarmerBudgets = {
+  ...DEFAULT_BUDGETS, maxIterations: 8, maxToolCalls: 10, maxWebSearches: 3, maxFetchedSources: 4, maxRuntimeMs: 50_000,
+};
+
+function isPriceTask(task: string | undefined): boolean {
+  return task === "price_lookup" || task === "price_comparison";
+}
 
 const EvidenceJudgementSchema = z.object({
   items: z.array(z.object({
@@ -134,14 +144,20 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
   if (priceReason && !scriptLanguage && /\b(?:mila|wadi|wedi|ganan)\b/i.test(input.message)) {
     request = { ...request, language: "si" };
   }
-  if (!priceReason && !explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
+  const pendingCase = recallCase(input.sessionId);
+  if (answersPendingQuestion(pendingCase, input.message) && !explicitPriceTarget(input.message, input.screen) && pendingCase) {
+    // A tapped option or a short reply answers the question the assistant asked. It is not a new question to interpret.
+    const language: AnswerLanguage = scriptLanguage ?? pendingCase.language;
+    request = { ...input, language, understanding: pendingCase.understanding };
+  } else if (!priceReason && !explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
     const fallback = obviousCropProblem(input);
     if (fallback && spotCommodity(input.message) && !/\b(?:price|mila|cost|wholesale|retail)\b|මිල|விலை/i.test(input.message)) {
       request = { ...input, understanding: fallback, language: answerLanguage(fallback, input.language ?? "en") };
     } else try {
       const provider = createModelProvider();
+      // The model's reading of the message decides the task. The word match is only the fallback when it fails.
       const interpreted = provider instanceof LangChainStructuredModelProvider ? await interpret(provider, input) : undefined;
-      const understanding = interpreted?.task === "crop_problem" ? interpreted : fallback ?? interpreted;
+      const understanding = interpreted ?? fallback;
       request = { ...input, understanding, language: answerLanguage(understanding, input.language ?? "en") };
       if (provider instanceof LangChainStructuredModelProvider) judgeEvidence = judgeWith(provider);
     } catch (error) {
@@ -157,6 +173,7 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
     chat: farmerChat,
     tools: productionTools,
     judgeEvidence,
+    budgets: isPriceTask(request.understanding?.task) || priceReason ? DEFAULT_BUDGETS : RESEARCH_BUDGETS,
     selectCapabilities: filter
       ? async (message) => {
           const decision = await farmerChat.decide({

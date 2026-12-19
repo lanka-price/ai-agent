@@ -1,3 +1,4 @@
+import { calculatePercentageChange } from "../market/analytics.js";
 import { ApplicationError } from "../../domain/errors.js";
 import { agricultureDataService } from "../../services/data_intelligence.js";
 import { PriceTools } from "../../tools/price/index.js";
@@ -9,6 +10,7 @@ import { isFixtureReference } from "../../ingestion/fixture-guard.js";
 import { classifySourceUrl } from "../../ingestion/source-policy.js";
 import { classificationFromPercentile } from "./price-position.js";
 import { readPriceMovement, type PriceMovement } from "./price-movement.js";
+import { guideCrop, guideResult, readCropGuide } from "./official-guides.js";
 import { researchPriceDrivers } from "./price-drivers.js";
 import { ShortLivedCache } from "../../services/research-cache.js";
 import { researchCropProblem } from "./crop-research.js";
@@ -154,6 +156,13 @@ export const productionTools: FarmerTools = {
   async call(name, args, ctx: ToolContext): Promise<ToolEnvelope> {
     try {
       switch (name) {
+        case "read_crop_guide": {
+          // The official crop guide in the farmer's language: the list of entries, or one entry in full.
+          const started = Date.now();
+          const crop = guideCrop(String(args.crop ?? ""));
+          const guide = crop ? await readCropGuide(crop, ctx.language, fetcher) : undefined;
+          return { ...guideResult(guide, args, ctx.language), meta: { tool: name, latencyMs: Date.now() - started } };
+        }
         case "get_price_movement":
           return await readPriceMovement({
             commodity: String(args.commodity), market: String(args.market),
@@ -261,66 +270,48 @@ export const productionTools: FarmerTools = {
         }
         case "compare_periods": {
           const marketName = String(args.market);
+          if (args.span === "year") {
+            const result = await agricultureDataService.compareSeason({
+              productId: String(args.commodity), marketId: marketName,
+              date: typeof args.date === "string" ? args.date : ctx.priceObservation?.observedDate,
+              unit: typeof args.unit === "string" ? args.unit : ctx.priceObservation?.unit,
+            });
+            if (!result) return { status: "NO_DATA", meta: { tool: name, latencyMs: 0 } };
+            const { quote, recent, lastYear, previous } = result;
+            const earlier = lastYear.count ? lastYear : previous;
+            const changePercent = recent.mean != null && earlier?.mean != null
+              ? calculatePercentageChange(recent.mean, earlier.mean) : undefined;
+            return {
+              status: changePercent !== undefined ? "OK" : "NO_DATA",
+              data: {
+                commodity: quote.productName, market: quote.marketName, source: quote.sourceOrganization,
+                priceType: quote.priceType, unit: quote.unit, observedDate: quote.observedDate, modalPrice: quote.modalPrice,
+                comparison: earlier === lastYear ? "year" : "previous30",
+                recentMean: recent.mean, recentCount: recent.count, recentStart: recent.start, recentEnd: recent.end,
+                earlierMean: earlier?.mean, earlierCount: earlier?.count, earlierStart: earlier?.start, earlierEnd: earlier?.end,
+                lastYearStart: lastYear.start, lastYearEnd: lastYear.end, lastYearCount: lastYear.count, changePercent,
+              },
+              evidenceRefs: [...new Set([`price:${quote.priceRowId}`, ...recent.evidenceRefs, ...(earlier?.evidenceRefs ?? [])])],
+              meta: { tool: name, latencyMs: 0 },
+            };
+          }
           const series = await observedSeries(String(args.commodity), marketName, ctx.priceObservation);
           if (!series) return { status: "NO_DATA", warnings: ["No verified price data available."], meta: { tool: name, latencyMs: 0 } };
-          if (args.span === "year" || args.span === "month") {
+          if (args.span === "month") {
             const analytics = await agricultureDataService.getMarketAnalytics(
               String(args.commodity), marketName, series.sourceOrganization, series.priceType, series.unit, series.observedDate,
             );
-            if (args.span === "month") {
-              const previous = analytics.windows.previousMonth;
-              const currentWindow = analytics.windows.monthToDate;
-              if (!previous.observedDays) {
-                return {
-                  status: "NO_DATA",
-                  warnings: [`No ${series.priceType} ${series.unit} observations from ${series.sourceOrganization} for the previous month.`],
-                  data: { commodity: analytics.dimensions.commodity, market: analytics.dimensions.market, modalPrice: analytics.current.value, observedDate: analytics.current.observedDate },
-                  meta: { tool: name, latencyMs: 0 },
-                };
-              }
-              const change = analytics.monthOverMonthPercent;
-              return {
-                status: "OK",
-                data: {
-                  commodity: analytics.dimensions.commodity,
-                  market: analytics.dimensions.market,
-                  source: series.sourceOrganization,
-                  priceType: series.priceType,
-                  unit: series.unit,
-                  observedDate: analytics.current.observedDate,
-                  modalPrice: analytics.current.value,
-                  recentMean: currentWindow.mean,
-                  earlierMean: previous.mean,
-                  recentCount: currentWindow.observedDays,
-                  earlierCount: previous.observedDays,
-                  changePercent: change,
-                  direction: change > 2 ? "up" : change < -2 ? "down" : "flat",
-                  comparison: "month",
-                },
-                evidenceRefs: [`price:${analytics.current.rowId}`],
-                meta: { tool: name, latencyMs: 0 },
-              };
-            }
-            const prior = analytics.windows.sameMonthPreviousYear;
+            const previous = analytics.windows.previousMonth;
             const currentWindow = analytics.windows.monthToDate;
-            if (!prior.observedDays) {
+            if (!previous.observedDays) {
               return {
                 status: "NO_DATA",
-                warnings: [`No ${series.priceType} ${series.unit} observations from ${series.sourceOrganization} for the same month last year.`],
-                data: {
-                  commodity: analytics.dimensions.commodity,
-                  market: analytics.dimensions.market,
-                  source: series.sourceOrganization,
-                  priceType: series.priceType,
-                  unit: series.unit,
-                  observedDate: analytics.current.observedDate,
-                  modalPrice: analytics.current.value,
-                  priorCount: 0,
-                },
+                warnings: [`No ${series.priceType} ${series.unit} observations from ${series.sourceOrganization} for the previous month.`],
+                data: { commodity: analytics.dimensions.commodity, market: analytics.dimensions.market, modalPrice: analytics.current.value, observedDate: analytics.current.observedDate },
                 meta: { tool: name, latencyMs: 0 },
               };
             }
-            const change = analytics.yearOverYearPercent;
+            const change = analytics.monthOverMonthPercent;
             return {
               status: "OK",
               data: {
@@ -332,13 +323,12 @@ export const productionTools: FarmerTools = {
                 observedDate: analytics.current.observedDate,
                 modalPrice: analytics.current.value,
                 recentMean: currentWindow.mean,
-                earlierMean: prior.mean,
+                earlierMean: previous.mean,
                 recentCount: currentWindow.observedDays,
-                earlierCount: prior.observedDays,
+                earlierCount: previous.observedDays,
                 changePercent: change,
                 direction: change > 2 ? "up" : change < -2 ? "down" : "flat",
-                comparison: "year",
-                statement: `${analytics.dimensions.commodity} at ${analytics.dimensions.market} averaged ${currentWindow.mean} ${series.unit} this month across ${currentWindow.observedDays} ${series.sourceOrganization} ${series.priceType} observations, against ${prior.mean} ${series.unit} in the same month last year across ${prior.observedDays} observations (${change > 0 ? "+" : ""}${change}%).`,
+                comparison: "month",
               },
               evidenceRefs: [`price:${analytics.current.rowId}`],
               meta: { tool: name, latencyMs: 0 },

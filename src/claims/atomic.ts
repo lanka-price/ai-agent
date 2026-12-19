@@ -288,20 +288,24 @@ export async function verifyAtomicClaims(
     if (upgrade && decision.verdict === "NOT_ENOUGH_EVIDENCE") decision = await upgrade(claim, units, decision);
     decisions.push(decision);
   }
-  const sentences = draft.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
-  const pieces: string[] = [];
-  sentences.forEach((sentence, index) => {
+  // Lines are checked on their own and written back on their own line, so a laid-out answer keeps its layout.
+  const lines = draft.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const pieces: string[][] = lines.map(() => []);
+  const placed: Array<{ text: string; line: number }> = [];
+  lines.forEach((text, line) => text.split(/(?<=[.!?])\s+/).map((part) => part.trim()).filter(Boolean).forEach((sentence) => placed.push({ text: sentence, line })));
+  placed.forEach((sentence, index) => {
+    const target = pieces[sentence.line];
     const related = decisions.filter((decision) => decision.claim.sentenceIndex === index);
     if (!related.length || related.every((decision) => decision.verdict === "SUPPORTED")) {
-      pieces.push(sentence);
+      target.push(sentence.text);
       return;
     }
     for (const decision of related) {
-      if (decision.verdict === "SUPPORTED") pieces.push(decision.claim.text.endsWith(".") ? decision.claim.text : `${decision.claim.text}.`);
+      if (decision.verdict === "SUPPORTED") target.push(decision.claim.text.endsWith(".") ? decision.claim.text : `${decision.claim.text}.`);
     }
   });
   const dropped = decisions.filter((decision) => decision.verdict !== "SUPPORTED");
-  return { text: pieces.join(" ").trim(), decisions, dropped: dropped.length };
+  return { text: pieces.filter((group) => group.length).map((group) => group.join(" ")).join("\n").trim(), decisions, dropped: dropped.length };
 }
 
 export function requiredDimension(claim: AtomicClaim): EvidenceDimension | undefined {

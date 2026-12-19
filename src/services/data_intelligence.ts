@@ -341,6 +341,35 @@ export class AgricultureDataService {
     return calculateMarketSpread(list);
   }
 
+  public async compareSeason(params: { productId: string; marketId: string; date?: string; unit?: string }) {
+    const result = await this.getCurrentPrice({ ...params, priceType: "wholesale" });
+    const choices = (result.observations ?? []).filter((row) => !params.date || row.observedDate === params.date);
+    const quote = choices.find((row) => row.sourceOrganization === "HARTI") ?? choices[0];
+    if (!quote) return undefined;
+    const anchor = new Date(`${quote.observedDate}T00:00:00Z`);
+    const priorYear = anchor.getUTCFullYear() - 1;
+    const month = anchor.getUTCMonth();
+    const priorEnd = new Date(Date.UTC(priorYear, month, Math.min(anchor.getUTCDate(), new Date(Date.UTC(priorYear, month + 1, 0)).getUTCDate())));
+    const daysBefore = (date: Date, days: number) => new Date(date.getTime() - days * 86_400_000);
+    const filters = { productId: params.productId, marketId: params.marketId, sourceOrganization: quote.sourceOrganization,
+      priceType: quote.priceType, unit: quote.unit };
+    const window = async (end: Date) => {
+      const start = daysBefore(end, 29);
+      const rows = await this.allBoundedRows({ ...filters, startDate: start, endDate: end });
+      const byDate = new Map<string, PriceObservation>();
+      for (const row of rows) {
+        if (Number.isFinite(row.priceAverage) && row.priceAverage > 0 && !byDate.has(row.date)) byDate.set(row.date, row);
+      }
+      const values = [...byDate.values()];
+      return { start: dateOnly(start)!, end: dateOnly(end)!, count: values.length,
+        mean: values.length ? values.reduce((sum, row) => sum + row.priceAverage, 0) / values.length : null,
+        evidenceRefs: values.map((row) => `price:${row.id}`) };
+    };
+    const [recent, lastYear] = await Promise.all([window(anchor), window(priorEnd)]);
+    const previous = lastYear.count ? undefined : await window(daysBefore(anchor, 30));
+    return { quote, recent, lastYear, previous };
+  }
+
   public async comparePeriods(params: ComparePeriodsParams): Promise<ComparePeriodsResult> {
     const filters = { productId: params.productId, marketId: params.marketId, sourceOrganization: params.sourceOrganization ?? "HARTI", priceType: params.priceType ?? "wholesale", unit: params.unit ?? "Rs/kg" };
     const [baseRows, comparisonRows] = await Promise.all([

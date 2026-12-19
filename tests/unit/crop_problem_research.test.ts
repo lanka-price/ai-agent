@@ -40,14 +40,22 @@ describe("crop problem evidence", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
-  it("fetches crop evidence before asking the model for practical next steps", async () => {
+  it("lets the model research the crop problem, then present what the evidence supports", async () => {
     const takeOrder: string[] = [];
     const result = await runFarmerAgent({ message: "My tomato leaves are curling", understanding: tomato }, {
       chat: { decide: async ({ tools, messages }) => {
         takeOrder.push("model");
-        expect(tools).toEqual([]);
+        expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["investigate_crop_problem", "read_crop_guide", "present_answer"]));
+        if (!messages.some((message) => message.role === "tool")) {
+          return { text: "", toolCalls: [{ id: "c", name: "investigate_crop_problem", args: { crop: "Tomato", problem: "tomato leaves are curling" } }] };
+        }
         expect(JSON.stringify(messages)).toContain("under the leaves");
-        return { text: "Check under the leaves for whiteflies. Note whether the youngest leaves are affected.", toolCalls: [] };
+        return { text: "", toolCalls: [{ id: "p", name: "present_answer", args: {
+          summary: "Check under the leaves for whiteflies.",
+          sections: [{ title: "What to check", lines: ["Note whether the youngest leaves are affected."] }],
+          metrics: [{ label: "Crop", value: "Tomato" }], images: [],
+          limitations: ["A symptom match alone cannot confirm the cause."],
+        } }] };
       } },
       tools: { call: async (name, args) => {
         takeOrder.push(name);
@@ -55,18 +63,33 @@ describe("crop problem evidence", () => {
         return { status: "OK", data: { blocks: [{ id: "tomato-guide", source: "Department of Agriculture", url: tomatoUrl, text: "Check under the leaves for whiteflies. Note whether the youngest leaves are affected." }] }, evidenceRefs: ["tomato-guide"], meta: { tool: name, latencyMs: 1 } };
       } },
     });
-    expect(takeOrder).toEqual(["investigate_crop_problem", "model"]);
-    expect(result.response).toMatchObject({ type: "answer", content: expect.stringContaining("under the leaves"), report: expect.arrayContaining([expect.objectContaining({ url: tomatoUrl })]) });
+    expect(takeOrder).toEqual(["model", "investigate_crop_problem", "model"]);
+    expect(result.execution.stopReason).toBe("answer_presented");
+    expect(result.response).toMatchObject({
+      type: "answer",
+      content: expect.stringContaining("Check under the leaves for whiteflies"),
+      limitations: expect.arrayContaining(["A symptom match alone cannot confirm the cause."]),
+      report: expect.arrayContaining([expect.objectContaining({ type: "evidence", url: tomatoUrl }), { type: "metric", label: "Crop", value: "Tomato" }]),
+    });
   });
 
-  it("ends with field checks when research has no match", async () => {
-    const decide = vi.fn();
+  it("tells the farmer what to check when the research finds nothing", async () => {
     const result = await runFarmerAgent({ message: "My tomato leaves are curling", understanding: tomato }, {
-      chat: { decide },
+      chat: { decide: async ({ messages }) => (messages.some((message) => message.role === "tool")
+        ? { text: "", toolCalls: [{ id: "p", name: "present_answer", args: {
+            summary: "I could not confirm the cause from the available sources.",
+            sections: [{ title: "What to check", lines: ["Check the underside of an affected leaf and compare it with a healthy plant."] }],
+            metrics: [], images: [], limitations: ["Nothing in the official sources matched this description."],
+          } }] }
+        : { text: "", toolCalls: [{ id: "c", name: "investigate_crop_problem", args: { crop: "Tomato", problem: "tomato leaves are curling" } }] }) },
       tools: { call: async (name) => ({ status: "NO_DATA", meta: { tool: name, latencyMs: 1 } }) },
     });
-    expect(decide).not.toHaveBeenCalled();
-    expect(result.response).toMatchObject({ type: "answer", content: expect.stringContaining("underside of an affected leaf") });
+    expect(result.toolTrace).toEqual(["investigate_crop_problem"]);
+    expect(result.response).toMatchObject({
+      type: "answer",
+      content: expect.stringContaining("underside of an affected leaf"),
+      limitations: expect.arrayContaining(["Nothing in the official sources matched this description."]),
+    });
   });
 
   it("uses the verified chilli guide for a localized check when both symptoms match", () => {

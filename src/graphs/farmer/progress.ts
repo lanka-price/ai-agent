@@ -34,8 +34,13 @@ export function toolGoal(name: string, args: Record<string, unknown>, language: 
     if (name === "get_market_statistics") return where ? `${where} මිල අසාමාන්‍යද කියා බලමින් පවතී` : "මිල අසාමාන්‍යද කියා බලමින් පවතී";
     if (name === "resolve_location") return "ස්ථානය හඳුනාගනිමින් පවතී";
     if (name === "get_crop_guidance" || name === "get_crop_calendar" || name === "search_rag") return "නිල වගා තොරතුරු සොයමින් පවතී";
-    if (name === "discover_sources" || name === "inspect_source") return "අදාළ මූලාශ්‍ර පරීක්ෂා කරමින් පවතී";
+    if (name === "discover_sources" || name === "inspect_source" || name === "inspect_document") return "අදාළ මූලාශ්‍ර පරීක්ෂා කරමින් පවතී";
     if (name === "get_weather_data") return "කාලගුණ වාර්තාව බලමින් පවතී";
+    if (name === "read_crop_guide") return "කෘෂිකර්ම දෙපාර්තමේන්තුවේ නිල මාර්ගෝපදේශය කියවමින් පවතී";
+    if (name === "investigate_crop_problem") return "බෝගයේ ප්‍රශ්නය ගැන තොරතුරු සොයමින් පවතී";
+    if (name === "discover_images") return "පින්තූරයක් සොයමින් පවතී";
+    if (name === "ask_farmer") return "ගොවියාගෙන් විමසීමට සූදානම් වෙමින්";
+    if (name === "present_answer") return "පිළිතුර සකසමින් පවතී";
   }
   if (language === "ta") {
     if (name === "get_current_price") return where ? `${where} அதிகாரப்பூர்வ விலையைப் பார்க்கிறோம்` : "அதிகாரப்பூர்வ விலையைப் பார்க்கிறோம்";
@@ -44,8 +49,13 @@ export function toolGoal(name: string, args: Record<string, unknown>, language: 
     if (name === "get_market_statistics") return where ? `${where} விலை அசாதாரணமா என்று பார்க்கிறோம்` : "விலை அசாதாரணமா என்று பார்க்கிறோம்";
     if (name === "resolve_location") return "இடத்தை அடையாளம் காண்கிறோம்";
     if (name === "get_crop_guidance" || name === "get_crop_calendar" || name === "search_rag") return "அதிகாரப்பூர்வ சாகுபடி குறிப்புகளைத் தேடுகிறோம்";
-    if (name === "discover_sources" || name === "inspect_source") return "பொருத்தமான ஆதாரங்களைப் பார்க்கிறோம்";
+    if (name === "discover_sources" || name === "inspect_source" || name === "inspect_document") return "பொருத்தமான ஆதாரங்களைப் பார்க்கிறோம்";
     if (name === "get_weather_data") return "வானிலைப் பதிவைப் பார்க்கிறோம்";
+    if (name === "read_crop_guide") return "வேளாண்மைத் திணைக்களத்தின் அதிகாரப்பூர்வ வழிகாட்டியைப் படிக்கிறோம்";
+    if (name === "investigate_crop_problem") return "பயிர் பிரச்சனை பற்றிய தகவல்களைத் தேடுகிறோம்";
+    if (name === "discover_images") return "படம் ஒன்றைத் தேடுகிறோம்";
+    if (name === "ask_farmer") return "விவசாயியிடம் கேட்க ஒரு கேள்வியை தயார் செய்கிறோம்";
+    if (name === "present_answer") return "பதிலை எழுதுகிறோம்";
   }
   switch (name) {
     case "get_current_price":
@@ -77,7 +87,17 @@ export function toolGoal(name: string, args: Record<string, unknown>, language: 
     case "inspect_source":
       return "Read one source";
     case "investigate_crop_problem":
-      return "Look at the crop problem";
+      return "Research the crop problem";
+    case "read_crop_guide":
+      return "Read the official crop guide";
+    case "inspect_document":
+      return "Read one document";
+    case "discover_images":
+      return "Find a picture";
+    case "ask_farmer":
+      return "Preparing a question for the farmer";
+    case "present_answer":
+      return "Writing the answer";
     case "get_agriculture_lesson_evidence":
       return `Find guidance on ${typeof args.topic === "string" ? args.topic : "this topic"}`;
     default:

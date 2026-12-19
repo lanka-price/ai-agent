@@ -1,0 +1,167 @@
+import { z } from "zod";
+import type { ToolExecutionRecord } from "./types.js";
+import { reportFromRecords, type ReportBlock } from "./report.js";
+
+/** The shape the model fills in to present a researched answer. Sections and steps are its own choice. */
+export const PresentAnswerSchema = z.object({
+  summary: z.string().min(1).max(900).describe("The direct answer to what the farmer asked, in two or three short sentences."),
+  sections: z.array(z.object({
+    title: z.string().min(1).max(60).describe("A short heading, for example: What to do now, Treatment, Recovery, Where to get help."),
+    lines: z.array(z.string().min(1).max(500)).max(7).describe("Short lines under the heading. Steps go in the order to do them."),
+  })).max(5),
+  metrics: z.array(z.object({
+    label: z.string().min(1).max(40),
+    value: z.string().min(1).max(60).describe("A value that came from the conversation or a tool result."),
+  })).max(4).describe("Up to four facts to show as tiles, for example the crop, the stage, the weather, the likely cause."),
+  images: z.array(z.object({
+    url: z.string().min(8).max(600).describe("An image address that appeared in a tool result. Nothing else is shown."),
+    caption: z.string().max(160).default("").describe("What the farmer should look at in the picture."),
+  })).max(3),
+  limitations: z.array(z.string().min(1).max(300)).max(4).describe("What is not confirmed, and advice that is general rather than from a source."),
+  followUp: z.string().max(200).optional().describe("One question offering a refinement of this answer. Never a fact you should have asked before researching."),
+});
+export type PresentedAnswer = z.infer<typeof PresentAnswerSchema>;
+
+/** A question the model writes for this farmer, from what is still missing in the conversation. */
+export const AskFarmerSchema = z.object({
+  question: z.string().min(4).max(240).describe("One question in the farmer's language."),
+  options: z.array(z.string().min(1).max(48)).min(2).max(5).describe("Two to five short tappable answers in the farmer's language, most likely first."),
+  missing: z.string().max(120).describe("The fact this question fills, in English."),
+});
+export type AskFarmer = z.infer<typeof AskFarmerSchema>;
+
+/** The answer after checking: each line kept or removed on its own, so the layout survives. */
+export interface CheckedAnswer {
+  summary: string[];
+  sections: Array<{ title: string; lines: string[] }>;
+  metrics: Array<{ label: string; value: string }>;
+  images: Array<{ url: string; caption: string }>;
+  limitations: string[];
+  followUp?: string;
+}
+
+const BULLET = /^\s*(?:[•\-\*·▪]|(?:\d{1,2}[.)]|මූලික|படி)\s*)/u;
+const IMAGE_FILE = /\.(?:jpe?g|png|webp|gif|avif)(?:[?#].*)?$/i;
+/** A spray or a product amount is being discussed. A mention of a disease alone is not a reason for the note. */
+const PESTICIDE_WORDS = /\b(?:pesticid|insecticid|fungicid|herbicid|acaricid)\w*\b|\b(?:spray|spraying|sprayed)\b|\b\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\b|කෘමිනාශක|දිලීරනාශක|පළිබෝධනාශක|ඉසීම|මාත්‍රාව|பூச்சிக்கொல்லி|தெளிக்க|மருந்தளவு/iu;
+
+const clip = (text: string, max: number) => {
+  const clean = text.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+};
+
+/**
+ * Every picture address a tool result carried, wherever a tool keeps them: a list of addresses under
+ * "images" or "photos", or an address under "url", "src" or "image". Only these can be shown to the farmer.
+ */
+export function imageUrlsIn(value: unknown, out: Set<string> = new Set(), inPictureList = false): Set<string> {
+  if (typeof value === "string") {
+    if (inPictureList && /^https:\/\//i.test(value) && IMAGE_FILE.test(value)) out.add(value);
+  } else if (Array.isArray(value)) {
+    value.forEach((item) => imageUrlsIn(item, out, inPictureList));
+  } else if (value && typeof value === "object") {
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(?:images|photos)$/i.test(key)) imageUrlsIn(child, out, true);
+      else if (typeof child === "string") {
+        if (/^(?:url|src|image|imageurl)$/i.test(key) && /^https?:\/\//i.test(child) && IMAGE_FILE.test(child)) out.add(child);
+      } else if (child && typeof child === "object") {
+        imageUrlsIn(child, out, false);
+      }
+    }
+  }
+  return out;
+}
+
+function cleanMetrics(metrics: PresentedAnswer["metrics"]): CheckedAnswer["metrics"] {
+  const seen = new Set<string>();
+  return metrics.flatMap((metric) => {
+    const label = clip(metric.label, 40);
+    const value = clip(metric.value, 60);
+    const key = `${label}|${value}`.toLowerCase();
+    if (!label || !value || seen.has(key)) return [];
+    seen.add(key);
+    return [{ label, value }];
+  }).slice(0, 4);
+}
+
+/** Drops anything the model wrote that no tool result can back. */
+export function checkedAnswer(answer: PresentedAnswer, records: ToolExecutionRecord[]): CheckedAnswer {
+  const allowed = imageUrlsIn(records.map((record) => record.envelope.data));
+  const images = answer.images.flatMap((image) => {
+    if (!allowed.has(image.url)) return [];
+    const caption = clip(image.caption, 160);
+    return [{ url: image.url, caption }];
+  }).slice(0, 3);
+  return {
+    summary: answer.summary.split(/\n+/).map((line) => line.trim()).filter(Boolean),
+    sections: answer.sections.map((section) => ({ title: clip(section.title, 60), lines: section.lines.map((line) => line.trim()).filter(Boolean) })),
+    metrics: cleanMetrics(answer.metrics),
+    images,
+    limitations: answer.limitations.map((line) => clip(line, 300)).filter(Boolean),
+    ...(answer.followUp?.trim() ? { followUp: clip(answer.followUp, 200).replace(/^[\s,;:.]+/u, "") } : {}),
+  };
+}
+
+/** The text the farmer reads: the answer first, then each section under its heading. */
+export function answerText(answer: CheckedAnswer): string {
+  const sections = answer.sections.filter((section) => section.title && section.lines.length).map((section) => [
+    section.title,
+    ...section.lines.map((line) => (BULLET.test(line) ? line : `• ${line}`)),
+  ]);
+  return [
+    answer.summary.join(" "),
+    ...sections.flatMap((lines) => ["", ...lines]),
+    ...(answer.followUp ? ["", answer.followUp] : []),
+  ].join("\n").trim();
+}
+
+const PESTICIDE_NOTE = {
+  en: "Where a product is named, it is what the official source recommends for that crop and problem. Read the label, wear protective clothing, and confirm with your local Agriculture Instructor before spraying.",
+  si: "ඖෂධයක් නම් කර ඇත්නම් එය එම බෝගයට සහ ප්‍රශ්නයට නිල මූලාශ්‍රය නිර්දේශ කරන දේයි. ලේබලය කියවන්න, ආරක්ෂක ඇඳුම් පළඳින්න, ඉසීමට පෙර ප්‍රදේශයේ කෘෂිකර්ම උපදේශකගෙන් තහවුරු කරගන්න.",
+  ta: "மருந்து ஒன்று குறிப்பிடப்பட்டிருந்தால், அது அந்தப் பயிர் மற்றும் பிரச்சனைக்கு அதிகாரப்பூர்வ ஆதாரம் பரிந்துரைப்பது. லேபிளைப் படியுங்கள், பாதுகாப்பு உடை அணியுங்கள், தெளிப்பதற்கு முன் உங்கள் வட்டார வேளாண்மை ஆலோசகரிடம் உறுதிப்படுத்துங்கள்.",
+} as const;
+
+export function pesticideNote(text: string, language: "en" | "si" | "ta"): string | undefined {
+  return PESTICIDE_WORDS.test(text) ? PESTICIDE_NOTE[language] : undefined;
+}
+
+function sourceFor(url: string): string {
+  try {
+    const host = new URL(url).hostname;
+    return /(?:^|\.)doa\.gov\.lk$/i.test(host) ? "Department of Agriculture, Sri Lanka" : host;
+  } catch {
+    return "Source";
+  }
+}
+
+/** Blocks the phone renders below the text: tiles, pictures, notes and source cards. */
+export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRecord[], limitations: string[]): ReportBlock[] {
+  const guideCards: ReportBlock[] = [];
+  for (const record of records) {
+    if (record.name !== "read_crop_guide" || record.envelope.status !== "OK") continue;
+    const data = record.envelope.data as { url?: unknown; cropKey?: unknown; section?: { index?: unknown; lines?: unknown[] }; harvest?: { lines?: unknown[] } } | undefined;
+    const part = data?.section ?? data?.harvest;
+    if (!data || typeof data.url !== "string" || !part) continue;
+    const lines = Array.isArray(part.lines) ? part.lines.filter((line): line is string => typeof line === "string") : [];
+    guideCards.push({
+      type: "evidence",
+      id: `guide:${String(data.cropKey ?? "crop")}:${data.section ? String(data.section.index ?? "") : "harvest"}`,
+      summary: clip(lines.slice(0, 2).join(" "), 200),
+      source: "Department of Agriculture, Sri Lanka",
+      url: data.url,
+    });
+  }
+  // The guide carries its own cards; every other tool's blocks come from the shared report builder.
+  const others = reportFromRecords(records.filter((record) => record.name !== "read_crop_guide"), []);
+  const images = [
+    ...answer.images.map((image) => ({ type: "image" as const, url: image.url, caption: image.caption, source: sourceFor(image.url) })),
+    ...others.filter((block) => block.type === "image"),
+  ].slice(0, 3);
+  return [
+    ...answer.metrics.map((metric) => ({ type: "metric" as const, label: metric.label, value: metric.value })),
+    ...others.filter((block) => block.type === "table").slice(0, 1),
+    ...images,
+    ...limitations.map((text) => ({ type: "warning" as const, text })),
+    ...[...guideCards, ...others.filter((block) => block.type === "evidence")].slice(0, 2),
+  ];
+}

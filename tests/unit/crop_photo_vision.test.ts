@@ -63,4 +63,8 @@ describe("crop photo vision: model output contract", () => {
     const bad = { ...validOutput, visible_findings: [{ ...validOutput.visible_findings[0], category: "magic_cure" }] };
     expect(() => parseModelOutput(JSON.stringify(bad))).toThrow();
   });
+
+  it("marks malformed localized JSON as a model response failure", () => {
+    expect(() => parseModelOutput('{"visible_findings":["ගංවතුර" "unclear"]}')).toThrow(/VISION_PARSE_FAILED/);
+  });
 });

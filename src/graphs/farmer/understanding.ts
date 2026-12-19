@@ -48,18 +48,20 @@ export function groupsForUnderstanding(understanding: FarmerUnderstanding): Arra
     case "price_lookup":
     case "price_comparison":
       return ["MARKET"];
+    // A guidance question is researched with the guide, the crop archive, documents, pictures and weather.
+    // Prices stay on the market tools so a price answer is never researched like a crop problem.
     case "cultivation_recommendation":
-      return ["RESEARCH", "WEATHER"];
+      return ["RESEARCH", "WEATHER", "IMAGE"];
     case "crop_problem":
-      return ["CROP", "RESEARCH"];
+      return ["CROP", "RESEARCH", "IMAGE", "WEATHER"];
     case "learning":
-      return ["LEARNING", "RESEARCH"];
+      return ["LEARNING", "RESEARCH", "IMAGE"];
     case "weather":
       return ["WEATHER", "RESEARCH"];
     case "research":
-      return ["RESEARCH", "DOCUMENT"];
+      return ["RESEARCH", "CROP", "DOCUMENT", "IMAGE", "WEATHER"];
     default:
-      return ["RESEARCH"];
+      return ["RESEARCH", "CROP", "IMAGE"];
   }
 }
 

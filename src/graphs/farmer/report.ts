@@ -9,6 +9,12 @@ export type ReportBlock =
   | { type: "image"; url: string; caption?: string; source?: string }
   | { type: "warning"; text: string };
 
+/**
+ * Retrieved text that is not guidance for a farmer: pages of a government data or standards document, and
+ * table cells rebuilt from a PDF as "Section / Row / Column" fragments.
+ */
+const DATA_FRAMEWORK = /INTEROPERABILITY FRAMEWORK|Crop Registry|Data Dictionary|Field Name\s+Data Type|data exchange standard|\bSection: Table \d+\b/i;
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" ? value as Record<string, unknown> : undefined;
 }
@@ -35,8 +41,9 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
         blocks.push({ type: "metric", label: "Percentile", value: `${data.historicalPercentile}th` });
       }
       if (typeof data.recentMean === "number" && typeof data.earlierMean === "number") {
-        blocks.push({ type: "metric", label: "This period", value: `Rs. ${data.recentMean}/${unit}` });
-        blocks.push({ type: "metric", label: "Same period last year", value: `Rs. ${data.earlierMean}/${unit}` });
+        blocks.push({ type: "metric", label: "This period", value: `Rs. ${Math.round(data.recentMean * 100) / 100}/${unit}` });
+        const earlierLabel = data.comparison === "year" ? "Same period last year" : data.comparison === "month" ? "Previous month" : "Previous period";
+        blocks.push({ type: "metric", label: earlierLabel, value: `Rs. ${Math.round(data.earlierMean * 100) / 100}/${unit}` });
       }
     }
     const evidenceBlocks = Array.isArray(data.blocks) ? data.blocks : [];
@@ -50,7 +57,7 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
           headers: table.headers.map(String),
           rows: (table.rows as unknown[]).slice(0, 6).map((row) => Array.isArray(row) ? row.map(String) : []),
         });
-      } else if (typeof block.text === "string" && block.text.trim() && block.relevanceType !== "background" && block.relevanceType !== "irrelevant" && !isFixtureReference({ url: typeof block.url === "string" ? block.url : undefined, title: typeof block.title === "string" ? block.title : undefined, text: block.text }) && !/^Column \d+\b/.test(block.text)) {
+      } else if (typeof block.text === "string" && block.text.trim() && block.relevanceType !== "background" && block.relevanceType !== "irrelevant" && !isFixtureReference({ url: typeof block.url === "string" ? block.url : undefined, title: typeof block.title === "string" ? block.title : undefined, text: block.text }) && !/^Column \d+\b/.test(block.text) && !DATA_FRAMEWORK.test(block.text)) {
         const summary = block.text.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 140);
         blocks.push({
           type: "evidence",
@@ -65,7 +72,7 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
     for (const item of pages.slice(0, 2)) {
       const page = asRecord(item);
       if (!page || typeof page.text !== "string") continue;
-      if (isFixtureReference({ title: typeof data.title === "string" ? data.title : undefined, text: page.text })) continue;
+      if (isFixtureReference({ title: typeof data.title === "string" ? data.title : undefined, text: page.text }) || DATA_FRAMEWORK.test(page.text)) continue;
       blocks.push({
         type: "evidence",
         id: `p${String(page.pageNumber ?? "")}`,

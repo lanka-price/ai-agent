@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { config } from "../config/index.js";
 import { agriRAGTool } from "../tools/rag/index.js";
+import { classifySourceUrl } from "../ingestion/source-policy.js";
+import { HtmlCleaner } from "../search/html/cleaner.js";
+import { isFixtureReference } from "../ingestion/fixture-guard.js";
 
 /**
  * Crop photo analysis using DeepSeek vision (`deepseek-flash`, OpenAI-compatible Chat Completions).
@@ -18,6 +21,7 @@ export const CROP_PHOTO_MAX_BYTES = 4 * 1024 * 1024; // decoded image size limit
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const DEEPSEEK_VISION_MODEL = "deepseek-flash";
 const CONFIDENCE_CAP_MULTI_SYMPTOM = 0.6;
+const TREATMENT_INSTRUCTION = /pesticid|fungicid|insecticid|herbicid|\b(?:spray|drench|dose)\b|\d+\s*(?:ml|mg|g)\s*\/|පළිබෝධනාශක|දිලීරනාශක|ඉසින්න|பூச்சிக்கொல்லி|தெளிக்க/i;
 
 export const CropPhotoRequestSchema = z.object({
   imageBase64: z.string().min(100).max(Math.ceil((CROP_PHOTO_MAX_BYTES * 4) / 3) + 16),
@@ -78,7 +82,12 @@ export function parseModelOutput(raw: string): CropPhotoModelOutput {
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
   if (start === -1 || end === -1) throw new Error("VISION_PARSE_FAILED: no JSON object in model output");
-  const parsed = ModelOutputSchema.parse(JSON.parse(raw.slice(start, end + 1)));
+  let parsed: CropPhotoModelOutput;
+  try {
+    parsed = ModelOutputSchema.parse(JSON.parse(raw.slice(start, end + 1)));
+  } catch {
+    throw new Error("VISION_PARSE_FAILED: malformed or incomplete JSON");
+  }
   // Models often exceed requested lengths. Truncate instead of rejecting a useful answer.
   const clip = (text: string, max: number) => text.trim().slice(0, max);
   parsed.visible_findings = parsed.visible_findings.slice(0, 5).map((f) => ({
@@ -100,7 +109,7 @@ export function parseModelOutput(raw: string): CropPhotoModelOutput {
 async function callDeepSeekVision(imageDataUrl: string, userText: string): Promise<string> {
   if (!config.deepseekApiKey) throw new Error("VISION_UNAVAILABLE: DEEPSEEK_API_KEY is not configured");
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60_000);
+  const timer = setTimeout(() => controller.abort(), 22_000);
   try {
     const res = await fetch(`${config.deepseekBaseUrl.replace(/\/$/, "")}/chat/completions`, {
       method: "POST",
@@ -108,7 +117,8 @@ async function callDeepSeekVision(imageDataUrl: string, userText: string): Promi
       body: JSON.stringify({
         model: DEEPSEEK_VISION_MODEL,
         temperature: 0,
-        max_tokens: 1200,
+        max_tokens: 2048,
+        thinking: { type: "disabled" },
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: SYSTEM_PROMPT },
@@ -129,8 +139,11 @@ async function callDeepSeekVision(imageDataUrl: string, userText: string): Promi
     }
     const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const content = json.choices?.[0]?.message?.content;
-    if (!content) throw new Error("VISION_PROVIDER_ERROR: empty response");
+    if (!content?.trim()) throw new Error("VISION_PARSE_FAILED: empty response");
     return content;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("VISION_PROVIDER_ERROR: timed out");
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -148,10 +161,38 @@ export interface CropPhotoAnalysis {
   officialGuidance: { title?: string; url: string; sourceOrganization?: string; excerpt: string }[];
   guidanceStatus: "found" | "no_relevant_official_guidance";
   disclaimer: string;
+  clarificationQuestions: string[];
 }
 
 export const CROP_PHOTO_DISCLAIMER =
   "This is an automated visual assessment from a photo, not a confirmed diagnosis. Confirm with a Department of Agriculture extension officer or Agrarian Services Centre before applying any pesticide or treatment. Follow label instructions and government guidance.";
+
+const photoCopy = {
+  en: {
+    retake: "Can you send a clear close-up and a second photo showing the whole plant or field?",
+    crop: "What crop is this, and where is the field?",
+    damage: "When did the damage start, and is it affecting a few plants or most of the field?",
+    flood: "Is the water still rising, and did it touch the part of the crop people eat?",
+    safe: "Stay out of floodwater and follow local safety instructions. Keep produce touched by floodwater separate and ask your agriculture officer before selling or eating it.",
+    disclaimer: CROP_PHOTO_DISCLAIMER,
+  },
+  si: {
+    retake: "හානිය සමීපයෙන් පෙනෙන පැහැදිලි ඡායාරූපයක් සහ මුළු පැළය හෝ වගාව පෙනෙන ඡායාරූපයක් එවන්න පුළුවන්ද?",
+    crop: "මේ කුමන බෝගයක්ද? වගාව තිබෙන්නේ කොහේද?",
+    damage: "හානිය පටන් ගත්තේ කවදාද? පැළ කිහිපයකටද, වැටියේ වැඩි කොටසකටද බලපෑවේ?",
+    flood: "වතුර තවමත් ඉහළ යනවාද? කෑමට ගන්නා කොටස්වලට වතුර වැදුණාද?",
+    safe: "ගංවතුරට බහින්න එපා. ප්‍රදේශයේ ආරක්ෂක උපදෙස් පිළිපදින්න. ගංවතුර වැදුණු අස්වැන්න වෙන් කර තබා විකිණීමට හෝ කෑමට පෙර කෘෂිකර්ම උපදේශකගෙන් අහන්න.",
+    disclaimer: "ඡායාරූපයෙන් පෙනෙන ලක්ෂණ අනුව කළ තක්සේරුවකි. ප්‍රතිකාර කිරීමට පෙර ප්‍රදේශයේ කෘෂිකර්ම උපදේශකගෙන් තහවුරු කරගන්න.",
+  },
+  ta: {
+    retake: "பாதிப்பை நெருக்கமாகவும் முழுச் செடி அல்லது வயலையும் காட்டும் தெளிவான படங்களை அனுப்ப முடியுமா?",
+    crop: "இது என்ன பயிர்? வயல் எங்கே உள்ளது?",
+    damage: "பாதிப்பு எப்போது தொடங்கியது? சில செடிகளிலா அல்லது வயலின் பெரும்பகுதியிலா உள்ளது?",
+    flood: "நீர் இன்னும் உயர்கிறதா? உண்ணும் பயிர்ப் பகுதியை வெள்ளநீர் தொட்டதா?",
+    safe: "வெள்ளநீரில் இறங்காதீர்கள். உள்ளூர் பாதுகாப்பு அறிவுறுத்தல்களைப் பின்பற்றுங்கள். வெள்ளநீர் தொட்ட விளைபொருளைப் பிரித்து வைத்து, விற்கவோ உண்ணவோ முன் வேளாண்மை அதிகாரியிடம் கேளுங்கள்.",
+    disclaimer: "இது படத்தில் தெரியும் அறிகுறிகளின் மதிப்பீடு. சிகிச்சைக்கு முன் உள்ளூர் வேளாண்மை அதிகாரியிடம் உறுதி செய்யுங்கள்.",
+  },
+} as const;
 
 export async function analyzeCropPhoto(input: CropPhotoRequest): Promise<CropPhotoAnalysis> {
   const bytes = Buffer.from(input.imageBase64, "base64");
@@ -165,22 +206,43 @@ export async function analyzeCropPhoto(input: CropPhotoRequest): Promise<CropPho
   const userText = [
     `Crop hint from farmer: ${input.crop ?? "not provided"}.`,
     input.notes ? `Farmer's notes: ${input.notes}` : "",
-    `Respond in English JSON fields (the app will translate). Language preference: ${input.language}.`,
+    `Keep the JSON keys and enum values unchanged. Write every human-readable value in ${{ en: "English", si: "Sinhala", ta: "Tamil" }[input.language]}.`,
   ].filter(Boolean).join("\n");
 
-  const raw = await callDeepSeekVision(`data:${input.mimeType};base64,${input.imageBase64}`, userText);
-  const output = parseModelOutput(raw);
+  const image = `data:${input.mimeType};base64,${input.imageBase64}`;
+  let output: CropPhotoModelOutput;
+  try {
+    output = parseModelOutput(await callDeepSeekVision(image, userText));
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith("VISION_PARSE_FAILED")) throw error;
+    output = parseModelOutput(await callDeepSeekVision(image, `${userText}\nReturn compact JSON with at most two findings and one short action.`));
+  }
 
   // Ground advice in official documents only. Query uses the top findings, not raw model prose.
-  const topFindings = output.visible_findings.filter((f) => f.category !== "healthy").slice(0, 2);
+  const topFindings = output.visible_findings.filter((f) => f.category !== "healthy" && f.category !== "unclear").slice(0, 2);
+  const wording = photoCopy[input.language];
+  const flood = topFindings.some((f) => f.category === "flood_or_waterlogging");
+  const clarificationQuestions = [
+    ...(!output.is_plant_photo || !topFindings.length && !output.visible_findings.some((item) => item.category === "healthy") ? [wording.retake] : []),
+    ...(!input.crop ? [wording.crop] : []),
+    flood ? wording.flood : wording.damage,
+  ];
   let officialGuidance: CropPhotoAnalysis["officialGuidance"] = [];
-  if (topFindings.length > 0) {
+  if (flood) {
+    officialGuidance = [{
+      title: "Food safety after natural disasters",
+      url: "https://www.fao.org/food-safety/emergencies/food-safety-in-natural-disasters/en",
+      sourceOrganization: "FAO",
+      excerpt: wording.safe,
+    }];
+  } else if (topFindings.length > 0) {
     const query = `${input.crop ?? ""} ${topFindings.map((f) => f.name).join(" ")} management control advice`.trim();
     try {
       // Crop goes into the query text only: the RAG `crop` field is a strict commodity-table filter and
       // would reject crops that are not priced commodities (e.g. "Paddy"), dropping all guidance.
       const hits = await agriRAGTool.retrieve({ query, topK: 4, limit: 4 });
-      officialGuidance = hits.map((h) => ({
+      officialGuidance = hits.filter((h) => classifySourceUrl(h.url).decision === "TRUSTED" &&
+        !isFixtureReference(h) && !HtmlCleaner.hasPromptInjection(h.text) && !TREATMENT_INSTRUCTION.test(h.text)).map((h) => ({
         title: h.title, url: h.url, sourceOrganization: h.sourceOrganization,
         excerpt: h.text.slice(0, 400),
       }));
@@ -198,10 +260,12 @@ export async function analyzeCropPhoto(input: CropPhotoRequest): Promise<CropPho
     findings: output.visible_findings,
     imageQualityNote: output.image_quality_note,
     overallUrgency: output.overall_urgency,
-    safeImmediateActions: output.safe_immediate_actions,
+    safeImmediateActions: flood ? [wording.safe] : output.is_plant_photo ? output.safe_immediate_actions.filter((step) =>
+      !TREATMENT_INSTRUCTION.test(step) && !HtmlCleaner.hasPromptInjection(step)) : [],
     needsExpertVisit: output.needs_expert_visit || output.overall_urgency === "act_immediately",
     officialGuidance,
     guidanceStatus: officialGuidance.length > 0 ? "found" : "no_relevant_official_guidance",
-    disclaimer: CROP_PHOTO_DISCLAIMER,
+    disclaimer: wording.disclaimer,
+    clarificationQuestions,
   };
 }

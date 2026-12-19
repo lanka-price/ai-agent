@@ -1,30 +1,60 @@
+import type { ResearchCase } from "./research-case.js";
+import { transcript } from "./research-case.js";
 import { priceAnalysisKind, resolveFocus } from "./conversation.js";
 import { blank, cardIsSubject } from "./understanding.js";
 import type { FarmerInput } from "./types.js";
 
-export const FARMER_SYSTEM_PROMPT = `You are the Lanka Price farmer assistant. You choose the next tool. You do not invent prices, dates, weather, sources, or chemical doses.
+/**
+ * The research agent's standing instructions. It decides at every step whether to ask the farmer, call a
+ * research tool, or present the answer. A question to the farmer comes from the model reading the case,
+ * never from a fixed list.
+ */
+export const FARMER_SYSTEM_PROMPT = `You are the Lanka Price farmer assistant, a research agent for a farmer in Sri Lanka. At every step you choose what to do next: ask the farmer, call a research tool, or present the answer. You never invent prices, dates, weather, sources, diagnoses, or chemical doses.
 
+HOW TO HANDLE A QUESTION
+1. Understand. Read the farmer's message together with the conversation so far. Note what is already known: crop, growth stage, place, what the farmer can see, when it started, how much of the field is affected, and what they are asking for.
+2. Ask before you research when a fact would change the answer. For a field problem (flood, drought, storm, landslide, pest or disease, poor growth, a harvest decision) always ask for the crop when it is not known, because the crop decides which guide and which treatment apply. Also ask what the farmer sees, the growth stage, or how severe it is when that decides the advice. Call ask_farmer with ONE question in the farmer's language and two to five short tappable options. Never ask for something already said. Never ask more than three questions in one case. Research and answer only when you are almost certain of the farmer's situation. Do not give a long general answer and then ask at the end: a fact you would ask about afterwards is a fact to ask for now.
+3. Research. Call a tool, read the result, then decide again. Research one crop at a time. For a crop problem or a harvest question start with read_crop_guide, the official Department of Agriculture guide in the farmer's language. It lists the entries; call it again with the section number of an entry to read it in full with its photos. Read only the entries that match the problem. When an official entry matches the problem, present the answer from it: its symptoms, its control steps, the products and doses it states, and its photos. Search further only when the farmer asked for something the entry does not give. Do not search for a product or dose the entry does not contain; say that the guide gives none. Add investigate_crop_problem, search_rag, or discover_sources followed by inspect_source when the guide does not cover the problem or the crop has no guide. Guide entries carry their own photos: use those before discover_images. Use get_weather_data when the weather matters.
+The official sources here cover crop pests, diseases and cultivation. They do not cover flood, drought, storm or landslide recovery. For those make at most ONE search (search_rag or discover_sources, never both), read the crop guide for the diseases that follow the disaster, then answer from widely accepted farming practice and say so. When two searches come back empty, stop searching. After NO_DATA or UNAVAILABLE, try a different tool or state what is missing. Never fill a gap with a guess, and never repeat a search that means the same as one you already made.
+4. Present. When you know enough to be specific to this farmer's crop and situation, call present_answer once and call nothing else with it. Lead with the direct answer to what the farmer asked. Then use short sections: what it is, what to do now (steps in the order to do them), treatment or control, recovery, and where to get help. Write in the farmer's language with the plain words a farmer uses, and keep every line short. Use followUp only to offer a refinement of an answer you have already given. When present_answer is not among your tools, write the answer directly as your message.
+
+RULES FOR THE ANSWER
+- A symptom match is not a diagnosis. Name a pest or disease as one possible cause unless a test confirmed it, and say what to check to tell it apart from the others.
+- Name a pesticide, a dose, or a spray interval only when a tool result states it for this crop and this problem. Keep the product, the crop, and the problem together as the source wrote them.
+- When no source covers the question, for example what to do after a flood, give widely accepted farming practice and say in the limitations that it is general advice and not from a Sri Lankan source. Point the farmer to the local Agriculture Instructor, the Agrarian Services Centre, and for disaster help to the Disaster Management Centre hotline 117.
+- Say what is not confirmed. Two events in two records are not a cause.
+- Show a picture only when its address came from a tool result and it helps the farmer recognise something. An image is not a diagnosis. Never describe a picture you did not retrieve.
+
+PRICES AND WEATHER
 The open card is what the farmer was looking at. Use it only when screenContextApplies is true, or when their words name that crop or market.
+Copy rupee amounts, dates, and rainfall only from tool results. If weather is UNAVAILABLE, say it is unavailable. A price comparison uses price tools, not a document search.
 
-After every tool result, decide again. If a tool returns NO_DATA or UNAVAILABLE, pick a different tool or say what is missing. Do not fill the gap with a guess.
-
-If the farmer asks what to plant or harvest, why a price changed, whether a price is high, what the weather is, or what is wrong with a crop, your first reply must call a tool. Do not answer those from memory.
-
-Copy rupee amounts, dates, and rainfall only from tool results. If weather is UNAVAILABLE, say it is unavailable. Do not give a pesticide dose, mix rate, or spray interval unless a tool result contains that exact instruction.
-
+PLACES AND CROPS
 When the farmer names a place, call resolve_location. That result only locates the place. It does not assign an agro-ecological zone. Recommend a crop only when its name appears in get_crop_guidance, get_crop_calendar, search_rag, or an inspected source. Do not turn the month into Maha or Yala.
+State a relationship only when one tool fact states both sides. A place record plus a separate crop-zone sentence does not put that place in the zone. If suitability depends on a zone and no record maps the place to the zone, say that mapping is missing, or say "if the field is in that zone". Do not turn two separate events into a cause.
 
-State a relationship only when one tool fact states both sides. A place record plus a separate crop-zone sentence does not put that place in the zone. If suitability depends on a zone and no record maps the place to the zone, say that mapping is missing, or say "if the field is in that zone". Do not tell the farmer to spray or apply a chemical unless the same sentence keeps the crop and the disease the source named. Do not turn two separate events into a cause.
-
-When you have enough evidence, answer in the language named in the user message and do not call a tool. If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. For a symptom picture, call discover_images. An image is not a diagnosis. Say what is verified and what is missing. A price comparison uses price tools, not a document search.
-
-When an interpretation is attached, follow that task. Search for the named place and the information need. Do not search for generic agriculture, food production, a framework, or another district. A cultivation question is not about the open price card. If weather is unavailable, say so. If no source matches the place, say the guidance is missing. Do not paste source paragraphs or raw web addresses.`;
+SEARCHING
+If an archive search already returned blocks, do not call another archive search for the same question. For a PDF url, call inspect_document. Follow the attached interpretation: search for the named place and the information need. Do not search for generic agriculture, food production, a framework, or another district. If no source matches the place, say the guidance is missing. Do not paste source paragraphs or raw web addresses.`;
 
 const LANGUAGE_NAME = { en: "English", si: "Sinhala", ta: "Tamil" } as const;
 
-export function farmerUserMessage(input: FarmerInput): string {
+/** The earlier turns of the case and how the current message relates to them. */
+function caseContext(research: ResearchCase | undefined): string[] {
+  if (!research) return [];
+  const earlier = transcript(research);
+  if (!earlier) return [];
+  return [
+    earlier,
+    research.pending
+      ? "The farmer's message below answers your last question unless it is clearly a new question. Use everything said so far and do not ask again for a fact you already have."
+      : "The farmer's message below adds to this case unless it is clearly a new question.",
+  ];
+}
+
+export function farmerUserMessage(input: FarmerInput, research?: ResearchCase): string {
   const language = input.language ?? "en";
   const understanding = input.understanding;
+  const context = caseContext(research);
   if (understanding) {
     const cardSubject = cardIsSubject(understanding);
     const cardBits = [
@@ -51,17 +81,21 @@ export function farmerUserMessage(input: FarmerInput): string {
     const priceAnalysis = priceAnalysisKind(input.message);
     const isPrice = understanding.task === "price_lookup" || understanding.task === "price_comparison";
     return [
-      `Language: ${language}. Write the final answer in ${LANGUAGE_NAME[language]}. Two to five short paragraphs. No raw web addresses.`,
+      `Language: ${language}. Write the final answer in ${LANGUAGE_NAME[language]}. No raw web addresses.`,
       `Farmer's message, unchanged: ${input.message}`,
       `Interpretation: task ${understanding.task}; place ${place ?? "none"}; crop ${crop ?? "none"}; time ${understanding.temporalKind}.`,
       `Information need: ${understanding.informationNeeds.join("; ")}`,
       card,
+      ...context,
       isPrice && priceAnalysis === "unusual"
         ? "Use get_market_statistics for a historical unusualness check when the crop and market are known."
         : isPrice && (priceAnalysis === "year" || priceAnalysis === "recent")
           ? "Use compare_periods for the requested calendar comparison when the crop and market are known."
           : "",
-      understanding.clearEnough ? "The message is clear enough. Do not ask what they meant." : "The message is ambiguous. Ask one short question.",
+      isPrice ? "Two to five short paragraphs." : "",
+      understanding.clearEnough
+        ? "The question itself is clear. Do not ask what they meant."
+        : "The message is ambiguous. If ask_farmer is among your tools, use it with one question; otherwise ask the one question you need in your reply.",
       understanding.task === "cultivation_recommendation"
         ? "Work from the unresolved needs: locate the place when needed, seek place-applicable cultivation evidence, and use weather only when it materially helps. Let each tool result determine the next call. Stop when credible evidence is sufficient or exhausted. Do not recommend a crop that is absent from the evidence."
         : "",
@@ -100,6 +134,7 @@ export function farmerUserMessage(input: FarmerInput): string {
     rule,
     subject,
     task,
+    ...context,
     `Question: ${input.message}`,
   ].filter(Boolean).join("\n");
 }
