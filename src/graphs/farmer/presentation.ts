@@ -83,7 +83,7 @@ export function imageUrlsIn(value: unknown, out: Set<string> = new Set(), inPict
     value.forEach((item) => imageUrlsIn(item, out, inPictureList));
   } else if (value && typeof value === "object") {
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (/^(?:images|photos)$/i.test(key)) imageUrlsIn(child, out, true);
+      if (/^(?:images|photos|image_urls)$/i.test(key)) imageUrlsIn(child, out, true);
       else if (typeof child === "string") {
         if (/^(?:url|src|image|imageurl)$/i.test(key) && /^https?:\/\//i.test(child) && IMAGE_FILE.test(child)) out.add(child);
       } else if (child && typeof child === "object") {
