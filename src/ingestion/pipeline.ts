@@ -76,6 +76,7 @@ function add(total: WriteStats, part: WriteStats): void {
   total.unchanged += part.unchanged;
   total.deleted += part.deleted;
   total.images += part.images;
+  if (part.relinked) total.relinked = (total.relinked ?? 0) + part.relinked;
 }
 
 async function loadDocument(item: SourceDocument, ctx: IngestContext, workDir: string): Promise<ParsedAgriDocument | EventChunk[] | undefined> {
@@ -160,7 +161,7 @@ export async function runSource(
           crop: item.crop !== undefined ? item.crop : detectCrop(item.title, loaded.title, decodeURIComponent(item.url)),
         });
       if (!Array.isArray(loaded) && loaded.warnings.length) ctx.log(`  warnings: ${loaded.warnings.join("; ")}`);
-      ctx.log(`  chunks ${stats.chunks}, inserted ${stats.inserted}, unchanged ${stats.unchanged}, deleted ${stats.deleted}, images ${stats.images}${stats.skipped ? `, ${stats.skipped}` : ""}`);
+      ctx.log(`  chunks ${stats.chunks}, inserted ${stats.inserted}, unchanged ${stats.unchanged}, deleted ${stats.deleted}, images ${stats.images}${stats.relinked ? `, relinked ${stats.relinked}` : ""}${stats.skipped ? `, ${stats.skipped}` : ""}`);
       add(result.totals, stats);
       result.processed += 1;
     } catch (error) {

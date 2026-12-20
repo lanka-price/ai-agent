@@ -16,8 +16,12 @@ export interface WriteStats {
   unchanged: number;
   deleted: number;
   images: number;
+  /** Unchanged chunks whose pictures were re-linked without re-embedding. */
+  relinked?: number;
   skipped?: string;
 }
+
+const DEFAULT_MAX_IMAGES = 40;
 
 export interface WriterOptions {
   dryRun?: boolean;
@@ -57,19 +61,29 @@ export class SupabaseAgriWriter {
     this.options.log?.(message);
   }
 
-  private async storeImages(sourceKey: string, url: string, candidates: ImageCandidate[]): Promise<StoredImage[]> {
+  /** Changes when the document's pictures or the per-document limit change. */
+  private imageVersion(candidates: ImageCandidate[]): string | undefined {
+    if (this.options.images === false || !candidates.length) return undefined;
+    const max = this.options.maxImagesPerDocument ?? DEFAULT_MAX_IMAGES;
+    const key = candidates.map((candidate) => `${candidate.sourceUrl}:${candidate.bytes?.byteLength ?? ""}`).join("|");
+    return createHash("sha256").update(`${max}|${key}`).digest("hex").slice(0, 12);
+  }
+
+  private async storeImages(sourceKey: string, url: string, candidates: ImageCandidate[], version?: string): Promise<StoredImage[]> {
     if (this.options.images === false || this.options.dryRun || !candidates.length) return [];
     const stored: StoredImage[] = [];
     const slug = docSlug(url);
     for (const candidate of candidates) {
-      if (stored.length >= (this.options.maxImagesPerDocument ?? 12)) break;
+      if (stored.length >= (this.options.maxImagesPerDocument ?? DEFAULT_MAX_IMAGES)) break;
       try {
         const bytes = candidate.bytes ?? (this.options.fetchImage ? await this.options.fetchImage(candidate.sourceUrl) : undefined);
         if (!bytes) continue;
         const info = usableImage(bytes, candidate.sourceUrl);
         if (!info) continue;
         const path = `${sourceKey}/${slug}/${stored.length + 1}.${info.ext}`;
-        const publicUrl = await this.repository.uploadImage(path, bytes, info.contentType);
+        const uploaded = await this.repository.uploadImage(path, bytes, info.contentType);
+        // A re-uploaded path can hold a different picture; the version keeps a CDN copy of the old one from being served.
+        const publicUrl = version ? `${uploaded}?v=${version}` : uploaded;
         stored.push({ publicUrl, sourceUrl: candidate.sourceUrl, page: candidate.page, sectionIndex: candidate.sectionIndex });
       } catch (error) {
         this.log(`image skipped ${candidate.sourceUrl}: ${error instanceof Error ? error.message.slice(0, 120) : "unknown"}`);
@@ -90,12 +104,35 @@ export class SupabaseAgriWriter {
     const wanted = new Set(chunks.map((chunk) => agriContentHash(chunk.content)));
     const fresh = chunks.filter((chunk) => !existingHashes.has(agriContentHash(chunk.content)));
     const stale = existing.filter((row) => !wanted.has(row.contentHash)).map((row) => row.id);
-    if (!fresh.length) {
+    const imageVersion = this.imageVersion(doc.images);
+    const kept = existing.filter((row) => wanted.has(row.contentHash));
+    const relink = imageVersion ? kept.filter((row) => row.metadata.image_version !== imageVersion) : [];
+    if (!fresh.length && !relink.length) {
       const deleted = stale.length ? await this.repository.deleteIds(stale) : 0;
       return { chunks: chunks.length, inserted: 0, unchanged: chunks.length, deleted, images: 0 };
     }
 
-    const images = await this.storeImages(sourceKey, doc.url, doc.images);
+    const images = await this.storeImages(sourceKey, doc.url, doc.images, imageVersion);
+    let relinked = 0;
+    if (relink.length && !this.options.dryRun) {
+      const byHash = new Map(chunks.map((chunk) => [agriContentHash(chunk.content), chunk]));
+      for (const row of relink) {
+        const chunkImages = imagesForChunk(byHash.get(row.contentHash)!, images);
+        const metadata: AgriChunkMetadata = {
+          ...row.metadata,
+          image_urls: chunkImages.map((image) => image.publicUrl),
+          image_sources: chunkImages.map((image) => image.sourceUrl),
+          image_version: imageVersion,
+        };
+        if (!metadata.image_sources?.length) delete metadata.image_sources;
+        await this.repository.updateMetadata(row.id, metadata);
+        relinked += 1;
+      }
+    }
+    if (!fresh.length) {
+      const deleted = stale.length ? await this.repository.deleteIds(stale) : 0;
+      return { chunks: chunks.length, inserted: 0, unchanged: chunks.length, deleted, images: images.length, relinked };
+    }
     const language = doc.language ?? defaults.language ?? "en";
     const rows: Array<Omit<NewAgriRow, "embedding">> = fresh.map((chunk) => {
       const chunkImages = imagesForChunk(chunk, images);
@@ -110,6 +147,7 @@ export class SupabaseAgriWriter {
         published_date: doc.publishedDate ?? defaults.published_date ?? null,
         image_urls: chunkImages.map((image) => image.publicUrl),
         image_sources: chunkImages.map((image) => image.sourceUrl),
+        ...(imageVersion ? { image_version: imageVersion } : {}),
         section: chunk.heading,
         page,
         chunk_index: chunk.index,
@@ -128,7 +166,7 @@ export class SupabaseAgriWriter {
     const embeddings = await this.embedder.embedDocuments(rows.map((row) => `${doc.title}\n${row.content}`));
     const inserted = await this.repository.insertRows(rows.map((row, index) => ({ ...row, embedding: embeddings[index] })));
     const deleted = stale.length ? await this.repository.deleteIds(stale) : 0;
-    return { chunks: chunks.length, inserted, unchanged: chunks.length - fresh.length, deleted, images: images.length };
+    return { chunks: chunks.length, inserted, unchanged: chunks.length - fresh.length, deleted, images: images.length, ...(relinked ? { relinked } : {}) };
   }
 
   /**

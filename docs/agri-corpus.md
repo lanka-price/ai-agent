@@ -13,7 +13,7 @@ Migration: `docs/sql/70_agri_documents.sql` (applied to `lanka-price`).
 | `agri_documents` | `content`, `metadata` (jsonb), `embedding vector(768)` with an HNSW cosine index, generated `fts` (`simple` config), `content_hash = md5(content)` and `source_url`. Unique on `(content_hash, source_url)`, so a rerun cannot duplicate a chunk. |
 | `match_documents(query_embedding, query_text, match_count, filter)` | Score = 0.7 × cosine similarity + 0.3 × `ts_rank`. Filter keys: `crop`, `district`, `doc_type`, `language`, `published_after`. Service role only. |
 | `ingestion_state` | Last run, last success and stats per source. The CLI uses `last_success_at − 3 days` as the default `--since`. |
-| Storage bucket `agri-images` (public) | Images at `{source}/{doc-slug}/{n}.{ext}`. Images under 20 KB, under 150×120, extreme aspect ratios, tracking pixels and images repeated on 3+ PDF pages are skipped. |
+| Storage bucket `agri-images` (public) | Images at `{source}/{doc-slug}/{n}.{ext}`. Images under 20 KB, under 150×120, extreme aspect ratios, tracking pixels and images repeated on 3+ PDF pages are skipped. Up to 40 per document; for a PDF, pictures on pages about pests and diseases are kept first. Chunk metadata carries `image_version` (a fingerprint of the image set) and URLs end in `?v=<version>`; when the set changes, a refresh re-uploads the pictures and re-links unchanged chunks in place without re-embedding them. |
 
 Chunk metadata: `source_name, source_url, doc_title, crop, district, language (si|ta|en), published_date,
 doc_type (guide|research|disaster_warning|textbook|video_transcript|product_guide), image_urls[]`, plus

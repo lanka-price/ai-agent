@@ -199,7 +199,14 @@ function sectionsFromPages(pages: PageText[]): Section[] {
   return sections;
 }
 
-async function extractImages(pdfPath: string, workDir: string, sourceUrl: string, maxImages: number): Promise<ImageCandidate[]> {
+/** A page about pests or diseases. Its photos help a farmer recognise the problem, so they are kept first. */
+const PEST_PAGE = /පළිබෝධ|රෝග|කෘමි|කුඩිත්ත|ගුල්ල|දිලීර|වෛරස|පණු|මැක්ක|pest|disease|insect|aphid|weevil|borer|fung|virus|blight|wilt|\brot\b|mite|பூச்சி|நோய்|பீடை/iu;
+
+/**
+ * Every usable figure, then at most maxImages of them: pages about pests and diseases first, the rest in
+ * page order. The result keeps page order so image numbering follows the document.
+ */
+async function extractImages(pdfPath: string, workDir: string, sourceUrl: string, maxImages: number, pestPages: Set<number>): Promise<ImageCandidate[]> {
   const listing = await runTool("pdfimages", ["-list", pdfPath]);
   const rows = listing.split("\n").slice(2).map((line) => line.trim().split(/\s+/)).filter((cols) => cols.length >= 12);
   const pagesPerObject = new Map<string, Set<number>>();
@@ -231,9 +238,10 @@ async function extractImages(pdfPath: string, workDir: string, sourceUrl: string
     if (seen.has(fingerprint)) continue;
     seen.add(fingerprint);
     images.push({ sourceUrl: `${sourceUrl}#page=${page}`, bytes, page });
-    if (images.length >= maxImages) break;
   }
-  return images;
+  if (images.length <= maxImages) return images;
+  const chosen = new Set([...images.filter((image) => pestPages.has(image.page!)), ...images].slice(0, maxImages));
+  return images.filter((image) => chosen.has(image));
 }
 
 async function pdfInfo(pdfPath: string): Promise<{ pages: number; title?: string; created?: string }> {
@@ -338,7 +346,8 @@ export async function parsePdf(bytes: Uint8Array, url: string, options: PdfParse
   let images: ImageCandidate[] = [];
   if (options.images !== false) {
     try {
-      images = await extractImages(pdfPath, options.workDir, url, options.maxImages ?? 12);
+      const pestPages = new Set(pages.filter((page) => PEST_PAGE.test(page.lines.map((line) => line.text).join(" "))).map((page) => page.page));
+      images = await extractImages(pdfPath, options.workDir, url, options.maxImages ?? 40, pestPages);
     } catch (error) {
       warnings.push(`PDF_IMAGES_FAILED: ${error instanceof Error ? error.message.slice(0, 120) : "unknown"}`);
     }

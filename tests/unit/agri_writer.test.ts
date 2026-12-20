@@ -35,6 +35,11 @@ class MemoryRepository {
     this.rows = this.rows.filter((row) => !ids.includes(row.id));
     return ids.length;
   }
+  public metadataUpdates = 0;
+  async updateMetadata(id: number, metadata: StoredAgriRow["metadata"]) {
+    this.metadataUpdates += 1;
+    this.rows = this.rows.map((row) => (row.id === id ? { ...row, metadata } : row));
+  }
   async rowsForEvent(key: string) {
     return this.rows.filter((row) => row.metadata.event_key === key);
   }
@@ -128,6 +133,31 @@ describe("SupabaseAgriWriter documents", () => {
     expect(second.deleted).toBe(second.inserted);
     expect(second.unchanged).toBe(first.chunks - second.inserted);
     expect(repo.rows.some((row) => row.content.includes("Weevil"))).toBe(false);
+  });
+
+  it("links newly kept pictures to unchanged chunks without embedding them again, once", async () => {
+    const repo = new MemoryRepository();
+    const embedder = fakeEmbedder();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, embedder);
+    const first = await writer.writeDocument("slgap", { ...guide(), images: [] }, defaults);
+    expect(repo.rows.every((row) => row.metadata.image_urls.length === 0)).toBe(true);
+    const calls = embedder.calls;
+
+    const second = await writer.writeDocument("slgap", guide(), defaults);
+    expect(second).toMatchObject({ inserted: 0, unchanged: first.chunks, images: 1, relinked: first.chunks });
+    expect(embedder.calls).toBe(calls);
+    const pest = repo.rows.find((row) => row.metadata.page === 4)!;
+    expect(pest.metadata.image_urls).toEqual([expect.stringMatching(/\/agri-images\/slgap\/.+\/1\.png\?v=[0-9a-f]{12}$/)]);
+    expect(pest.metadata.image_sources).toEqual(["https://slgap.doa.gov.lk/img/weevil.png"]);
+    expect(repo.rows.find((row) => row.metadata.page === 5)!.metadata.image_urls).toEqual([]);
+
+    const uploads = repo.uploads.length;
+    const updates = repo.metadataUpdates;
+    const third = await writer.writeDocument("slgap", guide(), defaults);
+    expect(third).toMatchObject({ inserted: 0, images: 0 });
+    expect(third.relinked).toBeUndefined();
+    expect(repo.uploads).toHaveLength(uploads);
+    expect(repo.metadataUpdates).toBe(updates);
   });
 });
 

@@ -114,6 +114,12 @@ export class SupabaseAgriRepository {
     return inserted;
   }
 
+  /** Rewrites one row's metadata; content and embedding are untouched. */
+  public async updateMetadata(id: number, metadata: AgriChunkMetadata): Promise<void> {
+    const { error } = await this.client.from("agri_documents").update({ metadata }).eq("id", id);
+    if (error) failed("AGRI_UPDATE_FAILED", error);
+  }
+
   public async deleteIds(ids: number[], batchSize = 200): Promise<number> {
     let deleted = 0;
     for (let offset = 0; offset < ids.length; offset += batchSize) {

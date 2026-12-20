@@ -15,6 +15,8 @@ export interface AgriChunkMetadata {
   image_urls: string[];
   /** Where each stored image was copied from, in the same order as image_urls. */
   image_sources?: string[];
+  /** Fingerprint of the document's image set; a different one makes a refresh re-link the pictures. */
+  image_version?: string;
   source_id?: string;
   section?: string;
   page?: number;
