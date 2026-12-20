@@ -162,10 +162,11 @@ export class PoliteCrawler {
   }
 
   /**
-   * Large files from slow servers: a connection that goes quiet for idleMs is dropped and the
-   * download continues with a Range request from the bytes already received.
+   * Large files from throttling servers. Some only send the first few hundred KB of a connection
+   * quickly, so the file is read in bounded Range requests; a request that goes quiet for idleMs is
+   * dropped and retried from the bytes already received.
    */
-  public async download(rawUrl: string, options: { maxBytes?: number; idleMs?: number; deadlineMs?: number; attempts?: number } = {}): Promise<FetchedResource> {
+  public async download(rawUrl: string, options: { maxBytes?: number; idleMs?: number; deadlineMs?: number; attempts?: number; rangeBytes?: number } = {}): Promise<FetchedResource> {
     const url = await assertSafeRemoteUrl(rawUrl);
     if (!robotsAllows(await this.policy(url), `${url.pathname}${url.search}`)) throw new Error(`ROBOTS_DISALLOWED: ${url.toString()}`);
     const maxBytes = options.maxBytes ?? this.maxBytes;
@@ -174,7 +175,9 @@ export class PoliteCrawler {
     let received = 0;
     let total: number | undefined;
     let last: Omit<FetchedResource, "body"> | undefined;
-    for (let attempt = 0; attempt < (options.attempts ?? 30) && Date.now() < deadline; attempt += 1) {
+    const rangeBytes = options.rangeBytes ?? 256 * 1024;
+    let failures = 0;
+    while (failures < (options.attempts ?? 10) && Date.now() < deadline) {
       const done = await this.slot(url);
       const controller = new AbortController();
       let idle: NodeJS.Timeout | undefined;
@@ -185,7 +188,7 @@ export class PoliteCrawler {
       try {
         touch();
         const response = await undiciFetch(url, {
-          headers: { "User-Agent": AGRI_USER_AGENT, Accept: "*/*", ...(received ? { Range: `bytes=${received}-` } : {}) },
+          headers: { "User-Agent": AGRI_USER_AGENT, Accept: "*/*", Range: `bytes=${received}-${received + rangeBytes - 1}` },
           redirect: "follow",
           signal: controller.signal,
           dispatcher: this.dispatcher(url.hostname.toLowerCase()),
@@ -193,7 +196,8 @@ export class PoliteCrawler {
         last = {
           url: url.toString(),
           finalUrl: response.url || url.toString(),
-          status: received ? 200 : response.status,
+          // The assembled body is the whole file, whatever status each range reply had.
+          status: response.status === 206 ? 200 : response.status,
           contentType: (response.headers.get("content-type") ?? "").toLowerCase(),
           lastModified: response.headers.get("last-modified") ?? undefined,
         };
@@ -220,9 +224,10 @@ export class PoliteCrawler {
             parts.push(Buffer.from(part));
           }
         }
-        if (!total || received >= total) return { ...last, body: Buffer.concat(parts) };
+        if (response.status === 200 || !total || received >= total) return { ...last, body: Buffer.concat(parts) };
       } catch (error) {
         if (error instanceof Error && error.message.startsWith("SOURCE_SIZE_EXCEEDED")) throw error;
+        failures += 1;
       } finally {
         clearTimeout(idle);
         done();
