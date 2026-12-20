@@ -71,7 +71,8 @@ function imageSource($: CheerioAPI, el: Element, base: string): string | undefin
   return absolute(node.attr("data-src") || node.attr("data-lazy-src") || node.attr("src") || largest, base);
 }
 
-export function parseHtml(html: string, pageUrl: string): ParsedHtml {
+/** wholeDocument: the HTML is already the article (a CMS API body), so no main-content guess is made. */
+export function parseHtml(html: string, pageUrl: string, options: { wholeDocument?: boolean } = {}): ParsedHtml {
   const $ = load(html);
   const links: ParsedHtml["links"] = [];
   $("a[href]").each((_, el) => {
@@ -85,7 +86,7 @@ export function parseHtml(html: string, pageUrl: string): ParsedHtml {
   const publishedDate = published && /^\d{4}-\d{2}-\d{2}/.test(published) ? published.slice(0, 10) : undefined;
 
   $(NOISE).remove();
-  const main = mainElement($);
+  const main = options.wholeDocument ? $.root() : mainElement($);
   const sections: Section[] = [];
   const images: ImageCandidate[] = [];
   let current: Section = { text: "" };

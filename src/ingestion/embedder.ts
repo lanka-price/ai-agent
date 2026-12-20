@@ -23,7 +23,7 @@ function retryDelayMs(error: unknown, attempt: number): number | undefined {
   return hinted ? Math.ceil(Number(hinted[1]) * 1000) + 500 : 2_000 * 2 ** attempt;
 }
 
-async function withRetry<T>(operation: () => Promise<T>, attempts = 6): Promise<T> {
+async function withRetry<T>(operation: () => Promise<T>, attempts = 8): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await operation();
@@ -51,20 +51,48 @@ function unit(vector: number[]): number[] {
   return vector.map((value) => value / norm);
 }
 
+/** Rough token count: Sinhala and Tamil cost about one token per two characters, Latin text one per four. */
+export function estimateTokens(text: string): number {
+  const indic = text.match(/[\u0B80-\u0BFF\u0D80-\u0DFF]/g)?.length ?? 0;
+  return Math.ceil(indic / 2 + (text.length - indic) / 4) + 8;
+}
+
+/** Sliding one-minute token budget so a long run stays under the provider's per-minute quota. */
+export class TokenBudget {
+  private readonly spent: Array<{ at: number; tokens: number }> = [];
+
+  constructor(private readonly perMinute: number, private readonly now: () => number = Date.now, private readonly wait: (ms: number) => Promise<void> = sleep) {}
+
+  public async take(tokens: number): Promise<void> {
+    const want = Math.min(tokens, this.perMinute);
+    for (;;) {
+      const cutoff = this.now() - 60_000;
+      while (this.spent.length && this.spent[0].at <= cutoff) this.spent.shift();
+      const used = this.spent.reduce((sum, item) => sum + item.tokens, 0);
+      if (used + want <= this.perMinute || !this.spent.length) break;
+      await this.wait(Math.max(250, this.spent[0].at + 60_000 - this.now() + 50));
+    }
+    this.spent.push({ at: this.now(), tokens: want });
+  }
+}
+
 export class GeminiEmbedder implements Embedder {
   public readonly provider = "gemini";
   public readonly dimensions = AGRI_EMBEDDING_DIMENSIONS;
   private readonly client: GoogleGenAI;
+  private readonly budget: TokenBudget;
 
-  constructor(apiKey: string, public readonly model = "gemini-embedding-001", private readonly batchSize = 50, private readonly pauseMs = 700) {
+  constructor(apiKey: string, public readonly model = "gemini-embedding-001", private readonly batchSize = 20, tokensPerMinute = 20_000) {
     this.client = new GoogleGenAI({ apiKey });
+    this.budget = new TokenBudget(tokensPerMinute);
   }
 
   public async embedDocuments(texts: string[]): Promise<number[][]> {
     const out: number[][] = [];
     for (let offset = 0; offset < texts.length; offset += this.batchSize) {
-      if (offset) await sleep(this.pauseMs);
-      out.push(...await this.embed(texts.slice(offset, offset + this.batchSize), "RETRIEVAL_DOCUMENT"));
+      const batch = texts.slice(offset, offset + this.batchSize);
+      await this.budget.take(batch.reduce((sum, text) => sum + estimateTokens(text), 0));
+      out.push(...await this.embed(batch, "RETRIEVAL_DOCUMENT"));
     }
     return out;
   }

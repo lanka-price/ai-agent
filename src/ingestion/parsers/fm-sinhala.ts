@@ -75,7 +75,8 @@ export function fmToUnicode(text: string): string {
 export function isFmFont(fontName: string | undefined): boolean {
   if (!fontName) return false;
   const base = fontName.includes("+") ? fontName.slice(fontName.indexOf("+") + 1) : fontName;
-  return /^FM[A-Z]/.test(base);
+  // Sandaya fonts use the FM keyboard layout.
+  return /^(?:FM[A-Z]|Sandaya)/.test(base);
 }
 
 /** Legacy Sinhala/Tamil fonts this converter does not cover; their pages go to OCR instead. */
