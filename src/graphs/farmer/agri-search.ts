@@ -1,5 +1,6 @@
 import { detectCrop } from "../../ingestion/crops.js";
 import { getAgriEmbedder } from "../../ingestion/embedder.js";
+import { logger } from "../../observability/logger.js";
 import { agriRepository, type AgriMatch, type AgriMatchFilter } from "../../repositories/supabase_agri_repository.js";
 import type { EvidenceExcerpt, JudgedRelevance, RetrievalNeed } from "./relevance.js";
 
@@ -71,7 +72,8 @@ export async function searchAgriCorpus(
   let hits: AgriMatch[];
   try {
     hits = await deps.match(await deps.embedQuery(query), query, 8);
-  } catch {
+  } catch (error) {
+    logger.warn({ error: error instanceof Error ? error.message.slice(0, 200) : String(error) }, "Agri corpus search unavailable");
     return { kind: "fallback", reason: "UNAVAILABLE" };
   }
   const topScore = hits[0]?.score ?? 0;
