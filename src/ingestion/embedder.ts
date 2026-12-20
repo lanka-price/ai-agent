@@ -1,0 +1,141 @@
+import { GoogleGenAI } from "@google/genai";
+import { config } from "../config/index.js";
+
+/** agri_documents.embedding is vector(768); every provider must return exactly this. */
+export const AGRI_EMBEDDING_DIMENSIONS = 768;
+
+export interface Embedder {
+  readonly provider: string;
+  readonly model: string;
+  readonly dimensions: number;
+  embedDocuments(texts: string[]): Promise<number[][]>;
+  embedQuery(text: string): Promise<number[]>;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function retryDelayMs(error: unknown, attempt: number): number | undefined {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!/429|RESOURCE_EXHAUSTED|rate|quota|timeout|timed out|\b5\d\d\b|ECONNRESET|fetch failed|temporar/i.test(message)) return undefined;
+  const hinted = message.match(/retry(?:Delay)?[^0-9]{0,12}(\d+(?:\.\d+)?)\s*s/i);
+  return hinted ? Math.ceil(Number(hinted[1]) * 1000) + 500 : 2_000 * 2 ** attempt;
+}
+
+async function withRetry<T>(operation: () => Promise<T>, attempts = 6): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      const delay = retryDelayMs(error, attempt);
+      if (delay === undefined || attempt >= attempts - 1) throw error;
+      await sleep(Math.min(delay, 65_000));
+    }
+  }
+}
+
+function checked(vectors: number[][], expected: number, dimensions: number, provider: string): number[][] {
+  if (vectors.length !== expected) throw new Error(`EMBEDDING_COUNT_MISMATCH: ${provider} returned ${vectors.length} of ${expected}.`);
+  for (const vector of vectors) {
+    if (vector.length !== dimensions || vector.some((value) => !Number.isFinite(value))) {
+      throw new Error(`EMBEDDING_DIMENSION_MISMATCH: ${provider} returned ${vector.length} dimensions; agri_documents needs ${dimensions}.`);
+    }
+  }
+  return vectors;
+}
+
+/** Truncated Gemini embeddings are not unit length; cosine ranking does not care, but stored vectors stay comparable. */
+function unit(vector: number[]): number[] {
+  const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0)) || 1;
+  return vector.map((value) => value / norm);
+}
+
+export class GeminiEmbedder implements Embedder {
+  public readonly provider = "gemini";
+  public readonly dimensions = AGRI_EMBEDDING_DIMENSIONS;
+  private readonly client: GoogleGenAI;
+
+  constructor(apiKey: string, public readonly model = "gemini-embedding-001", private readonly batchSize = 50, private readonly pauseMs = 700) {
+    this.client = new GoogleGenAI({ apiKey });
+  }
+
+  public async embedDocuments(texts: string[]): Promise<number[][]> {
+    const out: number[][] = [];
+    for (let offset = 0; offset < texts.length; offset += this.batchSize) {
+      if (offset) await sleep(this.pauseMs);
+      out.push(...await this.embed(texts.slice(offset, offset + this.batchSize), "RETRIEVAL_DOCUMENT"));
+    }
+    return out;
+  }
+
+  public async embedQuery(text: string): Promise<number[]> {
+    return (await this.embed([text], "RETRIEVAL_QUERY"))[0];
+  }
+
+  private async embed(texts: string[], taskType: string): Promise<number[][]> {
+    if (!texts.length) return [];
+    const response = await withRetry(() => this.client.models.embedContent({
+      model: this.model,
+      contents: texts,
+      config: { taskType, outputDimensionality: this.dimensions },
+    }));
+    const vectors = (response.embeddings ?? []).map((embedding) => unit(embedding.values ?? []));
+    return checked(vectors, texts.length, this.dimensions, this.provider);
+  }
+}
+
+/** Cohere multilingual v3 returns 1024 dimensions, so it needs a re-created column before it can be used. */
+export class CohereEmbedder implements Embedder {
+  public readonly provider = "cohere";
+  public readonly dimensions = AGRI_EMBEDDING_DIMENSIONS;
+
+  constructor(private readonly apiKey: string, public readonly model = "embed-multilingual-v3.0", private readonly batchSize = 96) {}
+
+  public async embedDocuments(texts: string[]): Promise<number[][]> {
+    const out: number[][] = [];
+    for (let offset = 0; offset < texts.length; offset += this.batchSize) {
+      out.push(...await this.embed(texts.slice(offset, offset + this.batchSize), "search_document"));
+    }
+    return out;
+  }
+
+  public async embedQuery(text: string): Promise<number[]> {
+    return (await this.embed([text], "search_query"))[0];
+  }
+
+  private async embed(texts: string[], inputType: string): Promise<number[][]> {
+    if (!texts.length) return [];
+    const body = await withRetry(async () => {
+      const response = await fetch("https://api.cohere.com/v2/embed", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: this.model, texts, input_type: inputType, embedding_types: ["float"] }),
+      });
+      if (!response.ok) throw new Error(`Cohere embed ${response.status}: ${(await response.text()).slice(0, 200)}`);
+      return await response.json() as { embeddings?: { float?: number[][] } };
+    });
+    return checked(body.embeddings?.float ?? [], texts.length, this.dimensions, this.provider);
+  }
+}
+
+export function createEmbedder(options: { provider?: string; apiKey?: string; model?: string } = {}): Embedder {
+  const provider = options.provider ?? config.embeddingProvider;
+  if (provider === "cohere") {
+    const key = options.apiKey ?? config.embeddingApiKey;
+    if (!key) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: EMBEDDING_API_KEY is required for Cohere.");
+    return new CohereEmbedder(key, options.model ?? config.agriEmbeddingModel);
+  }
+  if (provider === "google" || provider === "gemini") {
+    const key = options.apiKey ?? config.embeddingApiKey ?? config.geminiApiKey;
+    if (!key) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: EMBEDDING_API_KEY or GEMINI_API_KEY is required.");
+    return new GeminiEmbedder(key, options.model ?? config.agriEmbeddingModel);
+  }
+  throw new Error(`EMBEDDING_PROVIDER_UNAVAILABLE: ${provider} has no agri corpus adapter; use gemini or cohere.`);
+}
+
+let singleton: Embedder | undefined;
+export function getAgriEmbedder(): Embedder {
+  singleton ??= createEmbedder();
+  return singleton;
+}

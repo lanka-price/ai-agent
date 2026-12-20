@@ -1,0 +1,76 @@
+export type AgriLanguage = "si" | "ta" | "en";
+export type AgriDocType = "guide" | "research" | "disaster_warning" | "textbook" | "video_transcript" | "product_guide";
+export type ChunkQuality = "ok" | "low_ocr_confidence" | "garbled_text_layer";
+
+/** Stored in agri_documents.metadata. The first ten keys are the contract match_documents filters on. */
+export interface AgriChunkMetadata {
+  source_name: string;
+  source_url: string;
+  doc_title: string;
+  crop: string | null;
+  district: string | null;
+  language: AgriLanguage;
+  published_date: string | null;
+  doc_type: AgriDocType;
+  image_urls: string[];
+  /** Where each stored image was copied from, in the same order as image_urls. */
+  image_sources?: string[];
+  source_id?: string;
+  section?: string;
+  page?: number;
+  chunk_index?: number;
+  quality?: ChunkQuality;
+  ocr_confidence?: number;
+  video_url?: string;
+  thumbnail_url?: string;
+  channel?: string;
+  /** Disaster warnings: one live row set per event type and place. */
+  event_key?: string;
+  event_type?: string;
+  issued_at?: string;
+  valid_until?: string;
+}
+
+export interface Section {
+  heading?: string;
+  text: string;
+  page?: number;
+}
+
+export interface ImageCandidate {
+  /** Original location: an image URL, or the PDF URL with #page=N for figures cut from a PDF. */
+  sourceUrl: string;
+  /** Present for figures already extracted from a PDF; remote images are fetched on upload. */
+  bytes?: Uint8Array;
+  page?: number;
+  sectionIndex?: number;
+  alt?: string;
+}
+
+export interface StoredImage {
+  publicUrl: string;
+  sourceUrl: string;
+  page?: number;
+  sectionIndex?: number;
+}
+
+/** A parsed document ready for chunking. */
+export interface ParsedAgriDocument {
+  url: string;
+  title: string;
+  language?: AgriLanguage;
+  publishedDate?: string;
+  sections: Section[];
+  images: ImageCandidate[];
+  quality: ChunkQuality;
+  /** Per page quality and OCR confidence for PDFs. */
+  pageQuality?: Record<number, { quality: ChunkQuality; ocrConfidence?: number }>;
+  warnings: string[];
+  extra?: Partial<AgriChunkMetadata>;
+}
+
+/** Already-short chunks that bypass the chunker (one warning event per row). */
+export interface EventChunk {
+  content: string;
+  metadata: Partial<AgriChunkMetadata> & { event_key: string; event_type: string; issued_at: string };
+}
