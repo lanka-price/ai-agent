@@ -35,6 +35,8 @@ export interface SourceDocument {
   maxOcrPages?: number;
   /** Long reports: only the first pages (summary, findings) are indexed. */
   maxPages?: number;
+  /** Slow servers: download with Range resumes instead of one request. */
+  resumable?: boolean;
   /** Custom loaders return a parsed document (YouTube) or warning events (disaster bulletins). */
   load?: (ctx: IngestContext, workDir: string) => Promise<ParsedAgriDocument | EventChunk[] | undefined>;
 }
@@ -74,7 +76,7 @@ function add(total: WriteStats, part: WriteStats): void {
 
 async function loadDocument(item: SourceDocument, ctx: IngestContext, workDir: string): Promise<ParsedAgriDocument | EventChunk[] | undefined> {
   if (item.load) return item.load(ctx, workDir);
-  const fetched = await ctx.crawler.fetch(item.url);
+  const fetched = item.resumable ? await ctx.crawler.download(item.url) : await ctx.crawler.fetch(item.url);
   if (fetched.status < 200 || fetched.status >= 300) throw new Error(`HTTP_${fetched.status}`);
   const isPdf = item.format === "pdf" || fetched.contentType.includes("pdf") || fetched.body.subarray(0, 5).toString("latin1") === "%PDF-";
   if (isPdf) {

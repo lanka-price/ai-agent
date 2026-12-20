@@ -139,23 +139,100 @@ export class PoliteCrawler {
     };
   }
 
-  public async fetch(rawUrl: string, options: { maxBytes?: number } = {}): Promise<FetchedResource> {
+  /** `form` sends a urlencoded POST; some government catalogues only list files behind search forms. */
+  public async fetch(rawUrl: string, options: { maxBytes?: number; form?: Record<string, string> } = {}): Promise<FetchedResource> {
     const url = await assertSafeRemoteUrl(rawUrl);
     if (!robotsAllows(await this.policy(url), `${url.pathname}${url.search}`)) throw new Error(`ROBOTS_DISALLOWED: ${url.toString()}`);
     const done = await this.slot(url);
     try {
-      return await this.raw(url, options.maxBytes ?? this.maxBytes);
+      return await this.raw(url, options.maxBytes ?? this.maxBytes, options.form);
     } finally {
       done();
     }
   }
 
-  private async raw(url: URL, maxBytes: number): Promise<FetchedResource> {
+  /**
+   * Large files from slow servers: a connection that goes quiet for idleMs is dropped and the
+   * download continues with a Range request from the bytes already received.
+   */
+  public async download(rawUrl: string, options: { maxBytes?: number; idleMs?: number; deadlineMs?: number; attempts?: number } = {}): Promise<FetchedResource> {
+    const url = await assertSafeRemoteUrl(rawUrl);
+    if (!robotsAllows(await this.policy(url), `${url.pathname}${url.search}`)) throw new Error(`ROBOTS_DISALLOWED: ${url.toString()}`);
+    const maxBytes = options.maxBytes ?? this.maxBytes;
+    const deadline = Date.now() + (options.deadlineMs ?? 45 * 60_000);
+    const parts: Buffer[] = [];
+    let received = 0;
+    let total: number | undefined;
+    let last: Omit<FetchedResource, "body"> | undefined;
+    for (let attempt = 0; attempt < (options.attempts ?? 30) && Date.now() < deadline; attempt += 1) {
+      const done = await this.slot(url);
+      const controller = new AbortController();
+      let idle: NodeJS.Timeout | undefined;
+      const touch = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => controller.abort(), options.idleMs ?? 60_000);
+      };
+      try {
+        touch();
+        const response = await undiciFetch(url, {
+          headers: { "User-Agent": AGRI_USER_AGENT, Accept: "*/*", ...(received ? { Range: `bytes=${received}-` } : {}) },
+          redirect: "follow",
+          signal: controller.signal,
+          dispatcher: this.dispatcher(url.hostname.toLowerCase()),
+        });
+        last = {
+          url: url.toString(),
+          finalUrl: response.url || url.toString(),
+          status: received ? 200 : response.status,
+          contentType: (response.headers.get("content-type") ?? "").toLowerCase(),
+          lastModified: response.headers.get("last-modified") ?? undefined,
+        };
+        if (received && response.status !== 206) {
+          // The server ignored Range: start over.
+          parts.length = 0;
+          received = 0;
+        }
+        if (response.status !== 200 && response.status !== 206) {
+          await response.body?.cancel();
+          return { ...last, status: response.status, body: Buffer.alloc(0) };
+        }
+        const range = response.headers.get("content-range")?.match(/\/(\d+)$/);
+        total = range ? Number(range[1]) : Number(response.headers.get("content-length") ?? 0) || total;
+        if (total && total > maxBytes) {
+          await response.body?.cancel();
+          throw new Error(`SOURCE_SIZE_EXCEEDED: ${total} bytes at ${url.toString()}`);
+        }
+        if (response.body) {
+          for await (const part of response.body) {
+            touch();
+            received += part.byteLength;
+            if (received > maxBytes) throw new Error(`SOURCE_SIZE_EXCEEDED: over ${maxBytes} bytes at ${url.toString()}`);
+            parts.push(Buffer.from(part));
+          }
+        }
+        if (!total || received >= total) return { ...last, body: Buffer.concat(parts) };
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("SOURCE_SIZE_EXCEEDED")) throw error;
+      } finally {
+        clearTimeout(idle);
+        done();
+      }
+    }
+    throw new Error(`DOWNLOAD_INCOMPLETE: ${received}${total ? `/${total}` : ""} bytes at ${url.toString()}`);
+  }
+
+  private async raw(url: URL, maxBytes: number, form?: Record<string, string>): Promise<FetchedResource> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const response = await undiciFetch(url, {
-        headers: { "User-Agent": AGRI_USER_AGENT, Accept: "text/html,application/xhtml+xml,application/pdf,application/json,image/*,*/*;q=0.8" },
+        method: form ? "POST" : "GET",
+        body: form ? new URLSearchParams(form).toString() : undefined,
+        headers: {
+          "User-Agent": AGRI_USER_AGENT,
+          Accept: "text/html,application/xhtml+xml,application/pdf,application/json,image/*,*/*;q=0.8",
+          ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+        },
         redirect: "follow",
         signal: controller.signal,
         dispatcher: this.dispatcher(url.hostname.toLowerCase()),

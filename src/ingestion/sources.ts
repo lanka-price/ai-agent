@@ -1,6 +1,7 @@
 import { load } from "cheerio";
 import { parseHtml } from "./parsers/html.js";
-import { detectLanguage } from "./parsers/pdf.js";
+import { detectLanguage, parsePdf } from "./parsers/pdf.js";
+import { detectCrop } from "./crops.js";
 import { join } from "node:path";
 import { writeFile } from "node:fs/promises";
 import { runTool } from "./parsers/ocr.js";
@@ -308,7 +309,251 @@ const youtube: SourceDefinition = {
   },
 };
 
-export const SOURCES: SourceDefinition[] = [slgap, doa, disaster, harti, youtube];
+const EDUPUB = "http://www.edupub.gov.lk/";
+const TEXTBOOK_SUBJECT = /කෘෂි|விவசாய|agricultur/i;
+const TEXTBOOK_SETS: Array<{ grade: string; language: string; view: string; lang: AgriLanguage }> = [
+  { grade: "10", language: "2", view: " Sinhala", lang: "si" },
+  { grade: "11", language: "2", view: " Sinhala", lang: "si" },
+  { grade: "10", language: "3", view: " Tamil", lang: "ta" },
+  { grade: "11", language: "3", view: " Tamil", lang: "ta" },
+];
+
+/** Educational Publications Department: book and chapter lists sit behind two POST forms. Grade 12/13 agriculture is not published there. */
+const textbooks: SourceDefinition = {
+  key: "textbooks",
+  label: "Grade 10-11 Agriculture and Food Technology textbooks (Educational Publications Department)",
+  cadence: "weekly",
+  async discover(ctx) {
+    const docs = new Map<string, SourceDocument>();
+    for (const set of TEXTBOOK_SETS) {
+      const list = await ctx.crawler.fetch(`${EDUPUB}SelectSyllabuss.php`, { form: { BookLanguage: set.language, BookGrade: set.grade } });
+      if (list.status !== 200) continue;
+      const $ = load(list.body.toString("utf8"));
+      const books = $("a.SelectSyllabuss").map((_, el) => ({ id: $(el).attr("bookId") ?? "", name: ($(el).attr("bookName") ?? "").replace(/\s+/g, " ").trim() })).get()
+        .filter((book) => book.id && TEXTBOOK_SUBJECT.test(book.name));
+      for (const book of books) {
+        const chapters = await ctx.crawler.fetch(`${EDUPUB}SelectChapter.php`, { form: { bookId: book.id, BookGrade: set.grade, BookLanguageView: set.view, bookName: book.name } });
+        if (chapters.status !== 200) continue;
+        const $c = load(chapters.body.toString("utf8"));
+        const name = book.name.replace(/\s*-\s*(?:නව විෂය නිර්දේශය|\d{4}\s*புதிய பாடத்திட்டம்).*$/u, "").trim();
+        $c("a.SelectChapter[href$='.pdf']").each((_, el) => {
+          const url = encodeHref($c(el).attr("href") ?? "", EDUPUB);
+          const part = $c(el).text().replace(/\s+/g, " ").trim();
+          docs.set(url, {
+            url,
+            title: `${name} – Grade ${set.grade}${part && part !== name ? ` – ${part}` : ""}`,
+            format: "pdf",
+            docType: "textbook",
+            sourceName: "Educational Publications Department",
+            crop: null,
+            language: set.lang,
+            resumable: true,
+            maxOcrPages: 40,
+          });
+        });
+      }
+    }
+    return [...docs.values()];
+  },
+};
+
+interface WpPage { link: string; slug: string; modified: string; title: { rendered: string }; content: { rendered: string } }
+
+/** Some WordPress installs print PHP warnings after the JSON body. */
+export function parseWpJson<T>(body: string): T {
+  const start = body.trimStart();
+  if (!/^[[{]/.test(start)) throw new Error(`WP_JSON_INVALID: ${start.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 160)}`);
+  try {
+    return JSON.parse(start) as T;
+  } catch (error) {
+    const cut = start.search(/\s*<br\s*\/?>\s*<b>|\s*<b>(?:Warning|Notice|Deprecated|Fatal error)/);
+    if (cut > 0) return JSON.parse(start.slice(0, cut)) as T;
+    throw error;
+  }
+}
+
+function wpTitle(rendered: string): string {
+  return load(`<p>${rendered}</p>`)("p").text().replace(/\s+/g, " ").trim();
+}
+
+const SAFE = "https://safe.doa.gov.lk/";
+/** Record-keeping forms, video lists and the project plan carry no field advice. */
+const SAFE_SKIP = /^(?:format-0\d|video|comprehensive-action-plan|posters|pictorial-cards|home|sample-page)/;
+
+/** The cabbage pest pages are the only ones without the crop in their slug; the crop page is a flipbook. */
+const SAFE_CABBAGE_PESTS = /^(?:downey-mildew|head-rot|black-rot|ring-spot|club-root|root-maggot|aphids|cutworm|semilooper|diamond-?back-moth)(?:-|$)/;
+
+function pdfLanguage(file: string): AgriLanguage | undefined {
+  if (/sinhala|[-_\s]sin\b/i.test(file)) return "si";
+  if (/tamil|[-_\s]ta\b/i.test(file)) return "ta";
+  if (/english/i.test(file)) return "en";
+  return undefined;
+}
+
+/** DOA–JICA SAFE project: pest pages per crop and pesticide/fertilizer safety. Pretty permalinks 404, so pages come from ?rest_route. */
+const safe: SourceDefinition = {
+  key: "safe",
+  label: "DOA–JICA SAFE project (safe pesticide and fertilizer use)",
+  cadence: "weekly",
+  async discover(ctx) {
+    const pages: WpPage[] = [];
+    // Rendering 100 Elementor pages exceeds the server's 30 s PHP limit.
+    for (let page = 1; page <= 20; page += 1) {
+      const response = await ctx.crawler.fetch(`${SAFE}?rest_route=/wp/v2/pages&per_page=20&page=${page}&_fields=link,slug,modified,title,content`, { maxBytes: 20 * 1024 * 1024 });
+      if (response.status !== 200) break;
+      const rows = parseWpJson<WpPage[]>(response.body.toString("utf8"));
+      pages.push(...rows);
+      if (rows.length < 20) break;
+    }
+    const cropOf = (page: WpPage, ...texts: string[]): string | null =>
+      detectCrop(...texts, page.slug.replace(/[-_]/g, " "), wpTitle(page.title.rendered)) ?? (SAFE_CABBAGE_PESTS.test(page.slug) ? "cabbage" : null);
+    const docs = new Map<string, SourceDocument>();
+    for (const page of pages) {
+      if (SAFE_SKIP.test(page.slug)) continue;
+      const title = wpTitle(page.title.rendered);
+      const parsed = parseHtml(page.content.rendered, page.link, { wholeDocument: true });
+      const text = parsed.sections.map((section) => section.text).join("\n");
+      if (text.replace(/\s/g, "").length >= 200) {
+        docs.set(page.link, {
+          url: page.link,
+          title,
+          format: "custom",
+          docType: "guide",
+          sourceName: "DOA–JICA SAFE project",
+          crop: cropOf(page),
+          publishedDate: page.modified.slice(0, 10),
+          async load(innerCtx) {
+            return {
+              url: page.link,
+              title,
+              language: detectLanguage(text),
+              publishedDate: page.modified.slice(0, 10),
+              sections: parsed.sections,
+              images: innerCtx.images ? parsed.images : [],
+              quality: "ok",
+              warnings: [],
+            };
+          },
+        });
+      }
+      const $ = load(page.content.rendered);
+      $("a[href$='.pdf']").each((_, el) => {
+        const href = encodeHref($(el).attr("href") ?? "", SAFE);
+        if (docs.has(href) || !href.startsWith(SAFE)) return;
+        const file = decodeURIComponent(href.split("/").pop() ?? "").replace(/\.pdf$/i, "").replace(/[_-]+/g, " ").replace(/\bcompressed\b/i, "").trim();
+        docs.set(href, {
+          url: href,
+          title: `${title} – ${file}`,
+          format: "pdf",
+          docType: "guide",
+          sourceName: "DOA–JICA SAFE project",
+          crop: cropOf(page, file),
+          language: pdfLanguage(file),
+          publishedDate: page.modified.slice(0, 10),
+          maxPages: 60,
+          maxOcrPages: 40,
+        });
+      });
+    }
+    return [...docs.values()];
+  },
+};
+
+const HAYLEYS = "https://www.hayleysagriculture.com";
+/** Crop how-to pages and farmer guides; machinery, locations and sales pages are skipped. */
+const HAYLEYS_KEEP = /\/(?:crop-solutions|farmer-guides)\//;
+
+/** Product and pest guidance from Hayleys Agriculture. REST content is raw page-builder shortcode, so the rendered page is parsed instead. */
+const hayleys: SourceDefinition = {
+  key: "hayleys",
+  label: "Hayleys Agriculture crop solutions and farmer guides",
+  cadence: "weekly",
+  async discover(ctx) {
+    const links = new Map<string, { title: string; modified: string }>();
+    for (const type of ["farmer-guides", "pages"]) {
+      for (let page = 1; page <= 5; page += 1) {
+        const response = await ctx.crawler.fetch(`${HAYLEYS}/wp-json/wp/v2/${type}?per_page=100&page=${page}&_fields=link,title,modified`);
+        if (response.status !== 200) break;
+        const rows = parseWpJson<Array<Pick<WpPage, "link" | "title" | "modified">>>(response.body.toString("utf8"));
+        for (const row of rows) if (HAYLEYS_KEEP.test(row.link)) links.set(row.link, { title: wpTitle(row.title.rendered), modified: row.modified });
+        if (rows.length < 100) break;
+      }
+    }
+    return [...links.entries()].map(([url, row]): SourceDocument => ({
+      url,
+      title: row.title,
+      format: "html",
+      docType: "product_guide",
+      sourceName: "Hayleys Agriculture",
+      language: "en",
+      publishedDate: row.modified.slice(0, 10),
+    }));
+  },
+};
+
+const CIC = "https://www.cic.lk";
+const CIC_PAGES = ["crop-solution", "crop-guard", "plant-protection", "plant-nutrition", "agri-speciality-inputs", "seeds-and-planting", "advisory-services"];
+
+const cic: SourceDefinition = {
+  key: "cic",
+  label: "CIC Holdings agribusiness (crop protection, nutrition, seeds)",
+  cadence: "weekly",
+  async discover() {
+    return CIC_PAGES.map((slug): SourceDocument => ({
+      url: `${CIC}/${slug}/`,
+      format: "html",
+      docType: "product_guide",
+      sourceName: "CIC Holdings",
+      crop: null,
+      language: "en",
+    }));
+  },
+};
+
+const FAO_COUNTRY = ["https://www.fao.org/srilanka/en/", "https://www.fao.org/srilanka/resources/publications/en/"];
+/** Funding appeals, programme frameworks and urban food-waste studies are not farming advice. */
+const FAO_SKIP = /urgent call|country programming framework|food waste/i;
+
+/** FAO Sri Lanka publications. OpenKnowledge robots.txt only allows item pages and bitstream downloads, not its API. */
+const fao: SourceDefinition = {
+  key: "fao",
+  label: "FAO Sri Lanka publications",
+  cadence: "weekly",
+  async discover(ctx) {
+    const items = new Map<string, string>();
+    for (const page of FAO_COUNTRY) {
+      const { html } = await fetchHtml(ctx, page);
+      const $ = load(html);
+      $("a[href*='openknowledge.fao.org/']").each((_, el) => {
+        const href = ($(el).attr("href") ?? "").replace(/^http:\/\/https:\/\//, "https://");
+        const title = $(el).text().replace(/\s+/g, " ").trim();
+        if (/\/(?:handle|items)\//.test(href) && title && !FAO_SKIP.test(title)) items.set(href, title);
+      });
+    }
+    return [...items.entries()].map(([url, title]): SourceDocument => ({
+      url,
+      title,
+      format: "custom",
+      docType: "research",
+      sourceName: "FAO Sri Lanka",
+      language: "en",
+      maxPages: 16,
+      async load(innerCtx, workDir) {
+        const { html } = await fetchHtml(innerCtx, url);
+        const $ = load(html);
+        const pdfUrl = $("meta[name='citation_pdf_url']").attr("content")?.replace(/^http:/, "https:");
+        if (!pdfUrl) return undefined;
+        const year = $("meta[name='citation_publication_date']").attr("content")?.match(/\d{4}/)?.[0];
+        const pdf = await innerCtx.crawler.download(pdfUrl, { maxBytes: 40 * 1024 * 1024 });
+        if (pdf.status !== 200) throw new Error(`HTTP_${pdf.status}`);
+        const parsed = await parsePdf(pdf.body, url, { workDir, title, language: "en", ocr: innerCtx.ocr, images: innerCtx.images, maxPages: 16, maxOcrPages: 10 });
+        return { ...parsed, publishedDate: year ? `${year}-01-01` : parsed.publishedDate };
+      },
+    }));
+  },
+};
+
+export const SOURCES: SourceDefinition[] = [slgap, doa, disaster, harti, textbooks, safe, hayleys, cic, fao, youtube];
 
 export function findSource(key: string): SourceDefinition | undefined {
   return SOURCES.find((source) => source.key === key);
