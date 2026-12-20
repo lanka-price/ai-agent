@@ -161,6 +161,21 @@ describe("SupabaseAgriWriter documents", () => {
     expect(repo.metadataUpdates).toBe(updates);
   });
 
+  it("drops the old links when a document no longer has any usable picture", async () => {
+    const repo = new MemoryRepository();
+    const embedder = fakeEmbedder();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, embedder);
+    await writer.writeDocument("slgap", guide(), defaults);
+    expect(repo.rows.some((row) => row.metadata.image_urls.length)).toBe(true);
+    const calls = embedder.calls;
+    const stats = await writer.writeDocument("slgap", { ...guide(), images: [] }, defaults);
+    expect(stats.inserted).toBe(0);
+    expect(embedder.calls).toBe(calls);
+    expect(repo.rows.every((row) => !row.metadata.image_urls.length && !row.metadata.image_topics && !row.metadata.image_sources)).toBe(true);
+    const again = await writer.writeDocument("slgap", { ...guide(), images: [] }, defaults);
+    expect(again.relinked).toBeUndefined();
+  });
+
   it("links a picture only to chunks about the pest its caption names", async () => {
     const repo = new MemoryRepository();
     const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, fakeEmbedder());

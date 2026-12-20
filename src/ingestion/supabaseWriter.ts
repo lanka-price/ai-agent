@@ -132,7 +132,9 @@ export class SupabaseAgriWriter {
     const stale = existing.filter((row) => !wanted.has(row.contentHash)).map((row) => row.id);
     const imageVersion = this.imageVersion(doc.images);
     const kept = existing.filter((row) => wanted.has(row.contentHash));
-    const relink = imageVersion ? kept.filter((row) => row.metadata.image_version !== imageVersion) : [];
+    // A document whose pictures are all gone now must also drop the links its chunks still hold.
+    const relink = this.options.images === false ? [] : kept.filter((row) =>
+      row.metadata.image_version !== imageVersion && (imageVersion !== undefined || row.metadata.image_urls?.length));
     if (!fresh.length && !relink.length) {
       const deleted = stale.length ? await this.repository.deleteIds(stale) : 0;
       return { chunks: chunks.length, inserted: 0, unchanged: chunks.length, deleted, images: 0 };
@@ -143,11 +145,11 @@ export class SupabaseAgriWriter {
     if (relink.length && !this.options.dryRun) {
       const byHash = new Map(chunks.map((chunk) => [agriContentHash(chunk.content), chunk]));
       for (const row of relink) {
-        const { image_sources: _sources, image_topics: _topics, ...rest } = row.metadata;
+        const { image_sources: _sources, image_topics: _topics, image_version: _version, ...rest } = row.metadata;
         const metadata: AgriChunkMetadata = {
           ...rest,
           ...imageMetadata(imagesForChunk(byHash.get(row.contentHash)!, images)),
-          image_version: imageVersion,
+          ...(imageVersion ? { image_version: imageVersion } : {}),
         };
         await this.repository.updateMetadata(row.id, metadata);
         relinked += 1;
