@@ -1,0 +1,115 @@
+# Agri knowledge corpus (hybrid RAG)
+
+`search_rag` answers farming questions from a Supabase vector corpus first and falls back to the
+older `document_chunks` archive. The corpus is filled by an offline ingestion CLI. Nothing here touches
+the price lane, the LangGraph flow, `verify.ts` or `prompt.ts`.
+
+## Storage
+
+Migration: `docs/sql/70_agri_documents.sql` (applied to `lanka-price`).
+
+| Object | Purpose |
+|--------|---------|
+| `agri_documents` | `content`, `metadata` (jsonb), `embedding vector(768)` with an HNSW cosine index, generated `fts` (`simple` config), `content_hash = md5(content)` and `source_url`. Unique on `(content_hash, source_url)`, so a rerun cannot duplicate a chunk. |
+| `match_documents(query_embedding, query_text, match_count, filter)` | Score = 0.7 × cosine similarity + 0.3 × `ts_rank`. Filter keys: `crop`, `district`, `doc_type`, `language`, `published_after`. Service role only. |
+| `ingestion_state` | Last run, last success and stats per source. The CLI uses `last_success_at − 3 days` as the default `--since`. |
+| Storage bucket `agri-images` (public) | Images at `{source}/{doc-slug}/{n}.{ext}`. Images under 20 KB, under 150×120, extreme aspect ratios, tracking pixels and images repeated on 3+ PDF pages are skipped. |
+
+Chunk metadata: `source_name, source_url, doc_title, crop, district, language (si|ta|en), published_date,
+doc_type (guide|research|disaster_warning|textbook|video_transcript|product_guide), image_urls[]`, plus
+`section`, `page`, `chunk_index`, `quality` (`ok`, `low_ocr_confidence`, `garbled_text_layer`) and, for
+videos, `video_url`, `channel`, `thumbnail_url`. Disaster rows add `event_key`, `event_type`, `issued_at`,
+`valid_until`.
+
+## Pipeline (`src/ingestion/`)
+
+| File | Role |
+|------|------|
+| `crawler.ts` | robots.txt (our group, else `*`, longest match), one request per host at a time, ≥ 2 s apart or the site's `Crawl-delay`, size caps, SSRF guard, form POST, resumable Range downloads for slow servers, and a host circuit breaker after 3 network failures. |
+| `parsers/html.ts` | Readability-style main-content extraction (cheerio), headings → sections, images per section. |
+| `parsers/pdf.ts` | poppler `pdftohtml -xml` per 15-page batch, FM legacy Sinhala font conversion (`parsers/fm-sinhala.ts`), running header/footer removal, heading detection, `pdfimages` extraction. pdf.js fallback if poppler is missing. |
+| `parsers/ocr.ts` | Scanned or garbled pages: `pdftoppm` 300 dpi → tesseract.js `sin+eng` (`tam` for Tamil). Pages under confidence 60 are flagged `low_ocr_confidence`. |
+| `parsers/disaster.ts` | DMC landslide (NBRO), situation, water-level and Met forecast/advisory PDFs → one event per district/station, ≤ 300 characters. |
+| `parsers/youtube.ts` | YouTube Data API search + Gemini transcription from the video URL. |
+| `chunker.ts` | 500–800 characters, 100-character sentence-boundary overlap, heading-first, short sections merged. |
+| `embedder.ts` | `EMBEDDING_PROVIDER` adapter: Gemini `gemini-embedding-001` (768-d, unit-normalised, document/query task types) or Cohere. Token-per-minute budget, retries; a daily-quota error stops the run cleanly. |
+| `supabaseWriter.ts` | Per document: unchanged chunks keep their rows, new chunks are embedded and inserted in batches of 100, vanished chunks are deleted. Per event: a newer bulletin for the same `event_key` replaces the row; warnings 2 days past `valid_until` are removed. |
+| `pipeline.ts`, `sources.ts`, `cli.ts` | Source definitions, incremental runs, CLI. |
+| `schedule.ts`, `inngest/index.ts` | Inngest cron: disaster every 12 h, weekly sources Sunday 02:00 Asia/Colombo, each as a detached heap-capped CLI process with a PID lock. |
+
+## Sources
+
+| Key | What | Notes |
+|-----|------|-------|
+| `slgap` | DOA SL-GAP farmer guides and codes of practice (PDF) | Application forms and record books are skipped. |
+| `doa` | doa.gov.lk pages for paddy (RRDI pest, disease, weed, fertilizer, variety pages), onion, beans, banana | The 18 `read_crop_guide` crops are not re-crawled. Read via the WordPress REST API; "under construction" stubs are skipped. Crawl-delay 5 s. |
+| `disaster` | DMC situation reports, Met forecasts and advisories, NBRO landslide warnings, irrigation water levels | `alwaysReload`; freshness via `event_key` replacement and `valid_until`. |
+| `harti` | HARTI research reports (Sinhala), policy briefs, research reports since 2023 | First 24 pages per report; older HARTI reports are in the fallback archive. |
+| `textbooks` | Grade 10–11 Agriculture and Food Technology, Sinhala and Tamil (Educational Publications Department) | The server sends about 10 KB/s, so downloads resume with Range requests. |
+| `safe` | DOA–JICA SAFE project: per-crop pest and disease pages (bean, brinjal, cabbage, potato, tomato), pesticide manual, fertilizer booklet, sticky traps, yellow bulbs | Pages come from `?rest_route` (pretty permalinks 404) 20 at a time (the server's PHP limit is 30 s). |
+| `hayleys` | Hayleys Agriculture farmer guides and crop-solution pages | `product_guide`. |
+| `cic` | CIC Holdings crop protection, nutrition and seed pages | `product_guide`. |
+| `fao` | FAO Sri Lanka publications on OpenKnowledge | Item pages only (robots.txt blocks the API); PDF from `citation_pdf_url`; first 16 pages. |
+| `youtube` | Sinhala videos for කුඹුරු වගා, පළිබෝධ පාලනය, කාබනික වගා, මිරිස් වගා | Needs `YOUTUBE_API_KEY`. Captioned videos of 1–20 minutes only. |
+
+`weekly` = every source except `disaster`; `all` = every source.
+
+### Known gaps
+
+- **NAICC books** (doa.gov.lk/naicc-books) are Google Drive links; Drive's robots.txt disallows `/uc` downloads.
+- **meteo.gov.lk** is a single-page app whose `/api/` is disallowed; the same bulletins come from the DMC mirror.
+- **NBRO** direct pages are not parsed; NBRO landslide warnings come through the DMC mirror.
+- **Grade 12–13 agriculture** is not on edupub.gov.lk; nie.lk and **CropLife Sri Lanka** block AI crawlers in robots.txt (`ai-train=no`, named AI bots disallowed), so both are left out. croplifesrilanka.com was also down (HTTP 522) when checked.
+- **JICA** is covered through the SAFE project site; openjicareport.jica.go.jp is not crawled.
+- **YouTube** search needs `YOUTUBE_API_KEY` (YouTube Data API v3 enabled). The Gemini key cannot call that API, and youtube.com robots.txt disallows scraping search results and caption tracks.
+- **Free-tier Gemini embeddings**: 1,000 requests per day per project, counted per text. A full crawl is about 5,000 chunks, so on a free key it completes over several daily runs (each run stops at the quota and the next resumes). Use `AGRI_INGEST_EMBEDDING_API_KEY` from another project, or a billed key, so ingestion does not use up live query embeddings.
+
+## Running
+
+```bash
+npm run ingest -- --source slgap --since 2026-01-01   # one source, documents published since a date
+npm run ingest -- --source disaster --all             # ignore state, refresh everything
+npm run ingest -- --source doa,harti                  # several sources
+npm run ingest -- --source weekly                     # every non-disaster source
+npm run ingest -- --source safe --dry-run --limit 5   # parse and chunk only; no embeddings or writes
+npm run ingest -- --source slgap --url <pdf-url> --refresh
+npm run ingest:prod -- --source disaster              # compiled CLI (dist/ingestion/cli.js)
+```
+
+Flags: `--since YYYY-MM-DD`, `--all` (implies `--refresh`), `--refresh` (re-read documents already indexed;
+unchanged chunks are still not re-embedded), `--limit N`, `--url`, `--no-ocr`, `--no-images`, `--dry-run`.
+
+Needs poppler-utils (`pdftohtml`, `pdftotext`, `pdfimages`, `pdftoppm`) on the machine. tesseract.js
+downloads `sin`/`tam`/`eng` traineddata into `.tessdata/` on first OCR.
+
+### Scheduling
+
+Set `DISASTER_CRON_ENABLED=true` (and `AGRI_WEEKLY_CRON_ENABLED=true`) where Inngest is connected. On the
+1 GB VM, keep weekly runs (OCR-heavy) off and run them from a larger machine; the disaster job is light
+(`pdftotext` only, heap capped at 384 MB). Without Inngest, a crontab works the same way:
+
+```cron
+0 */12 * * * cd /home/ubuntu/Price2New/PriceIntelligence/LankaPrice && node --max-old-space-size=384 dist/ingestion/cli.js --source disaster >> ~/logs/agri-disaster.log 2>&1
+```
+
+## How `search_rag` uses it
+
+`src/graphs/farmer/agri-search.ts`, called from the `search_rag` case in `production-tools.ts`. The tool
+schema the model sees is unchanged.
+
+1. Price questions go straight to the archive path (`PRICE_QUESTION`).
+2. Embed the query, call `match_documents` for 8 hits, keep scores ≥ 0.35.
+3. Drop hits for another crop or district than the farmer named.
+4. Questions about current conditions (today, now, warning…) need a disaster warning that is still valid or under 72 h old; otherwise fall back (`FRESH_DATA_NEEDED`).
+5. The evidence judge (when available) drops background and irrelevant hits.
+6. Return up to 3 blocks in the usual envelope (`id agri:<row>`, `title`, `source`, `text`, `url`, `relevanceType`) plus `image_urls` (≤ 3 per answer), `video_url` (≤ 1), dates and quality.
+
+Any fallback runs the previous RAG path unchanged and records the reason as `meta.corpusMiss`.
+Image URLs reach the answer through `presentation.ts`, which accepts `image_urls` keys.
+
+## Tests
+
+`tests/unit/agri_ingestion.test.ts` (chunker, robots, token budget, FM fonts, crops, disaster parsers,
+source helpers, migration safety), `tests/unit/agri_writer.test.ts` (writer idempotency and metadata,
+event replacement, repository with a mocked client, daily-quota stop), `tests/unit/agri_search.test.ts`
+(vector hit, fallbacks, image and video passthrough through `search_rag`).

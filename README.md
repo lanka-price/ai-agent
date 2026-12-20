@@ -8,6 +8,7 @@ Express + LangGraph API for Sri Lankan farmers: market prices, season context, r
 - **Agent:** LangGraph / LangChain, DeepSeek (default) or Gemini
 - **Data:** Supabase Postgres (Prisma), optional weather via OpenWeatherMap
 - **Jobs:** Inngest for ingestion / async work
+- **Agri knowledge corpus:** Supabase `agri_documents` (pgvector + full-text hybrid search) behind `search_rag`; see [docs/agri-corpus.md](docs/agri-corpus.md)
 
 ## Layout
 
@@ -19,7 +20,9 @@ src/
   infrastructure/      Supabase, weather, embeddings, vector store
   tools/               Price and domain tools
   claims/              Atomic claim verification
+  ingestion/           Agri corpus crawler, parsers, chunker, embedder, writer, CLI, schedule
 docs/sql/              Reviewed additive SQL (not auto-migrated)
+docs/agri-corpus.md    Agri corpus pipeline, sources, gaps and how to run it
 prisma/                Schema (production migrates via reviewed SQL only)
 eval/                  Offline eval corpus + runner
 ```
@@ -47,6 +50,10 @@ npm run dev        # tsx watch
 | `WEATHER_PROVIDER` | `openweathermap` \| `weatherapi` \| `unconfigured` |
 | `WEATHER_API_KEY` | Weather API key |
 | `PORT` | Local default `3000`; VM unit often forces `3100` |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_API_KEY` | Agri corpus embeddings (768-d; key defaults to `GEMINI_API_KEY`) |
+| `AGRI_INGEST_EMBEDDING_API_KEY` | Optional separate key for bulk ingestion |
+| `DISASTER_CRON_ENABLED` / `AGRI_WEEKLY_CRON_ENABLED` | Inngest cron for disaster (12 h) and weekly corpus refresh |
+| `YOUTUBE_API_KEY` | YouTube Data API key for the video source |
 
 Never commit `.env`.
 
@@ -60,6 +67,8 @@ Never commit `.env`.
 | `npm test` | Vitest unit tests |
 | `npm run eval` | Eval corpus runner |
 | `npm run ingest:once` | One-shot ingest script |
+| `npm run ingest -- --source <key\|weekly\|all>` | Agri corpus ingestion ([docs/agri-corpus.md](docs/agri-corpus.md)) |
+| `npm run ingest:prod -- --source disaster` | Same, from the compiled `dist/` |
 
 ## Deploy
 
