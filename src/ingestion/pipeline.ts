@@ -33,6 +33,8 @@ export interface SourceDocument {
   language?: AgriLanguage;
   publishedDate?: string;
   maxOcrPages?: number;
+  /** Long reports: only the first pages (summary, findings) are indexed. */
+  maxPages?: number;
   /** Custom loaders return a parsed document (YouTube) or warning events (disaster bulletins). */
   load?: (ctx: IngestContext, workDir: string) => Promise<ParsedAgriDocument | EventChunk[] | undefined>;
 }
@@ -45,6 +47,8 @@ export interface SourceDefinition {
   legacyTlsHosts?: string[];
   /** Event sources are re-read every run; document sources skip URLs already indexed unless --refresh. */
   alwaysReload?: boolean;
+  /** The source applies --since itself during discovery (its listing dates are too coarse for a day filter). */
+  filtersSince?: boolean;
   discover: (ctx: IngestContext) => Promise<SourceDocument[]>;
 }
 
@@ -75,7 +79,7 @@ async function loadDocument(item: SourceDocument, ctx: IngestContext, workDir: s
   const isPdf = item.format === "pdf" || fetched.contentType.includes("pdf") || fetched.body.subarray(0, 5).toString("latin1") === "%PDF-";
   if (isPdf) {
     return parsePdf(fetched.body, item.url, {
-      workDir, title: item.title, language: item.language, ocr: ctx.ocr, images: ctx.images, maxOcrPages: item.maxOcrPages,
+      workDir, title: item.title, language: item.language, ocr: ctx.ocr, images: ctx.images, maxOcrPages: item.maxOcrPages, maxPages: item.maxPages,
     });
   }
   const html = parseHtml(fetched.body.toString("utf8"), fetched.finalUrl);
@@ -118,7 +122,7 @@ export async function runSource(
 
   for (const item of documents) {
     if (ctx.limit !== undefined && result.processed >= ctx.limit) break;
-    if (ctx.since && item.publishedDate && item.publishedDate < ctx.since) {
+    if (ctx.since && !source.filtersSince && item.publishedDate && item.publishedDate < ctx.since) {
       result.skipped += 1;
       continue;
     }

@@ -6,6 +6,8 @@ import { writeFile } from "node:fs/promises";
 import { runTool } from "./parsers/ocr.js";
 import { parseDmcListing, parseLandslideReport, parseSituationReport, parseWaterLevelReport, parseWeatherBulletin, slTime } from "./parsers/disaster.js";
 import type { EventChunk } from "./types.js";
+import { config } from "../config/index.js";
+import { searchYoutube, transcribeYoutube } from "./parsers/youtube.js";
 import type { IngestContext, SourceDefinition, SourceDocument } from "./pipeline.js";
 import type { AgriLanguage, ParsedAgriDocument } from "./types.js";
 
@@ -220,7 +222,93 @@ const disaster: SourceDefinition = {
   },
 };
 
-export const SOURCES: SourceDefinition[] = [slgap, doa, disaster];
+const HARTI = "https://www.harti.gov.lk/";
+const HARTI_CATEGORIES: Array<{ category: string; tab: string; language?: AgriLanguage }> = [
+  { category: "research_reports_sinhala", tab: "sinhala", language: "si" },
+  { category: "policy_briefs", tab: "english" },
+  { category: "research_reports", tab: "english" },
+];
+/** Older reports are already in the document_chunks archive that search_rag falls back to. */
+const HARTI_FROM_YEAR = 2023;
+
+export function parseHartiListing(html: string): Array<{ title: string; author: string; year: number; number: string; url: string }> {
+  const $ = load(html);
+  const rows: Array<{ title: string; author: string; year: number; number: string; url: string }> = [];
+  $("tr").each((_, tr) => {
+    const href = $(tr).find("a[href$='.pdf']").attr("href");
+    const cells = $(tr).find("td").map((__, td) => $(td).text().replace(/\s+/g, " ").trim()).get();
+    if (!href || cells.length < 5) return;
+    const year = Number(cells.find((cell) => /^(?:19|20)\d{2}$/.test(cell)));
+    rows.push({ title: cells[1], author: cells[2], year, number: cells[4] ?? "", url: encodeHref(href, HARTI) });
+  });
+  return rows;
+}
+
+const harti: SourceDefinition = {
+  key: "harti",
+  label: "HARTI research reports and policy briefs",
+  cadence: "weekly",
+  filtersSince: true,
+  async discover(ctx) {
+    const sinceYear = Math.max(HARTI_FROM_YEAR, ctx.since ? Number(ctx.since.slice(0, 4)) : 0);
+    const docs = new Map<string, SourceDocument>();
+    for (const spec of HARTI_CATEGORIES) {
+      for (let page = 1; page <= 10; page += 1) {
+        const { html } = await fetchHtml(ctx, `${HARTI}publications.php?category=${spec.category}&publish_year=&author=&page=${page}&tab=${spec.tab}`);
+        const rows = parseHartiListing(html);
+        for (const row of rows.filter((item) => item.year >= sinceYear)) {
+          docs.set(row.url, {
+            url: row.url,
+            title: `${row.title} (HARTI ${row.number || row.year})`,
+            format: "pdf",
+            docType: "research",
+            sourceName: "HARTI",
+            language: spec.language,
+            publishedDate: `${row.year}-01-01`,
+            maxPages: 24,
+            maxOcrPages: 20,
+          });
+        }
+        if (!rows.length || rows.every((item) => item.year < sinceYear)) break;
+      }
+    }
+    return [...docs.values()];
+  },
+};
+
+const YOUTUBE_TERMS = ["කුඹුරු වගා", "පළිබෝධ පාලනය", "කාබනික වගා", "මිරිස් වගා"];
+/** Long videos cost too many model tokens to transcribe; farmer how-to videos are usually short. */
+const YOUTUBE_MAX_SECONDS = 20 * 60;
+
+const youtube: SourceDefinition = {
+  key: "youtube",
+  label: "Sinhala YouTube agriculture videos (captioned)",
+  cadence: "weekly",
+  async discover(ctx) {
+    if (!config.youtubeApiKey) {
+      ctx.log("youtube: YOUTUBE_API_KEY is not set; skipped (youtube.com robots.txt disallows scraping search and captions)");
+      return [];
+    }
+    const transcribeKey = config.geminiApiKey;
+    const videos = await searchYoutube(config.youtubeApiKey, YOUTUBE_TERMS, { perTerm: 10, publishedAfter: ctx.since });
+    return videos
+      .filter((video) => video.hasCaptions && video.durationSeconds > 60 && video.durationSeconds <= YOUTUBE_MAX_SECONDS)
+      .map((video): SourceDocument => ({
+        url: video.url,
+        title: video.title,
+        format: "custom",
+        docType: "video_transcript",
+        sourceName: `YouTube – ${video.channel}`,
+        publishedDate: video.publishedAt.slice(0, 10),
+        async load() {
+          if (!transcribeKey) throw new Error("GEMINI_API_KEY is required to transcribe videos");
+          return transcribeYoutube(video, transcribeKey, config.youtubeTranscribeModel);
+        },
+      }));
+  },
+};
+
+export const SOURCES: SourceDefinition[] = [slgap, doa, disaster, harti, youtube];
 
 export function findSource(key: string): SourceDefinition | undefined {
   return SOURCES.find((source) => source.key === key);
