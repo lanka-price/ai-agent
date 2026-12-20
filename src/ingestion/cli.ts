@@ -1,5 +1,6 @@
 import { PoliteCrawler } from "./crawler.js";
 import { createEmbedder } from "./embedder.js";
+import { config } from "../config/index.js";
 import { runSource, type IngestContext, type SourceRunResult } from "./pipeline.js";
 import { SOURCES, findSource } from "./sources.js";
 import { SupabaseAgriRepository } from "../repositories/supabase_agri_repository.js";
@@ -68,7 +69,7 @@ function expand(keys: string[]): string[] {
 
 export async function runIngestion(args: CliArgs, log: (message: string) => void = console.log): Promise<SourceRunResult[]> {
   const repository = new SupabaseAgriRepository();
-  const embedder = createEmbedder();
+  const embedder = createEmbedder({ apiKey: config.agriIngestEmbeddingApiKey });
   const crawler = new PoliteCrawler();
   const results: SourceRunResult[] = [];
   for (const key of expand(args.sources)) {
@@ -84,7 +85,12 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
       dryRun: args.dryRun, onlyUrl: args.url, log,
     };
     try {
-      results.push(await runSource(source, ctx, repository, embedder));
+      const result = await runSource(source, ctx, repository, embedder);
+      results.push(result);
+      if (result.stopped) {
+        log(`${key}: stopped (${result.stopped}); remaining sources are left for the next run.`);
+        break;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log(`${key}: discovery failed: ${message}`);

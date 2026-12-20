@@ -62,6 +62,8 @@ export interface SourceRunResult {
   failed: number;
   totals: WriteStats;
   errors: string[];
+  /** Set when the run stopped before the last document, for example on a daily embedding quota. */
+  stopped?: string;
 }
 
 const emptyStats = (): WriteStats => ({ chunks: 0, inserted: 0, unchanged: 0, deleted: 0, images: 0 });
@@ -111,7 +113,7 @@ export async function runSource(
     images: ctx.images,
     log: ctx.log,
     fetchImage: async (url) => {
-      const fetched = await ctx.crawler.fetch(url, { maxBytes: 5 * 1024 * 1024 });
+      const fetched = await ctx.crawler.fetch(url, { maxBytes: 5 * 1024 * 1024, timeoutMs: 30_000 });
       if (fetched.status !== 200 || !fetched.contentType.startsWith("image/")) throw new Error(`IMAGE_HTTP_${fetched.status}`);
       return fetched.body;
     },
@@ -163,9 +165,11 @@ export async function runSource(
       const message = `${item.url}: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`;
       result.errors.push(message);
       ctx.log(`  failed ${message}`);
+      if (message.includes("EMBEDDING_DAILY_QUOTA")) result.stopped = "EMBEDDING_DAILY_QUOTA";
     } finally {
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
+    if (result.stopped) break;
   }
 
   if (!ctx.dryRun) {

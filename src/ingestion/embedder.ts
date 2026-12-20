@@ -23,11 +23,21 @@ function retryDelayMs(error: unknown, attempt: number): number | undefined {
   return hinted ? Math.ceil(Number(hinted[1]) * 1000) + 500 : 2_000 * 2 ** attempt;
 }
 
+/** Free-tier keys also have a per-day request cap; waiting for its reset inside a run is pointless. */
+export function isDailyQuotaError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /PerDay/i.test(message) && /429|RESOURCE_EXHAUSTED|quota/i.test(message);
+}
+
 async function withRetry<T>(operation: () => Promise<T>, attempts = 8): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await operation();
     } catch (error) {
+      if (isDailyQuotaError(error)) {
+        const quota = (error instanceof Error ? error.message : String(error)).match(/"quotaId":\s*"([^"]+)"/)?.[1] ?? "daily request quota";
+        throw new Error(`EMBEDDING_DAILY_QUOTA: ${quota} exhausted; rerun after the daily reset.`);
+      }
       const delay = retryDelayMs(error, attempt);
       if (delay === undefined || attempt >= attempts - 1) throw error;
       await sleep(Math.min(delay, 65_000));

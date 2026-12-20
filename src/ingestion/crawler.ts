@@ -83,6 +83,7 @@ export class PoliteCrawler {
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly legacyTls = new Set<string>();
+  private readonly networkFailures = new Map<string, number>();
   private legacyAgent?: Dispatcher;
 
   constructor(options: CrawlerOptions = {}) {
@@ -106,7 +107,7 @@ export class PoliteCrawler {
     const key = url.origin;
     let pending = this.robots.get(key);
     if (!pending) {
-      pending = this.raw(new URL("/robots.txt", url), 512 * 1024)
+      pending = this.raw(new URL("/robots.txt", url), 512 * 1024, undefined, 20_000)
         .then((result) => (result.status >= 200 && result.status < 300 && /text\/plain|octet-stream/i.test(result.contentType)
           ? parseRobots(result.body.toString("utf8"))
           : { rules: [] }))
@@ -140,12 +141,21 @@ export class PoliteCrawler {
   }
 
   /** `form` sends a urlencoded POST; some government catalogues only list files behind search forms. */
-  public async fetch(rawUrl: string, options: { maxBytes?: number; form?: Record<string, string> } = {}): Promise<FetchedResource> {
+  public async fetch(rawUrl: string, options: { maxBytes?: number; form?: Record<string, string>; timeoutMs?: number } = {}): Promise<FetchedResource> {
     const url = await assertSafeRemoteUrl(rawUrl);
+    // Old pages embed images from hosts that no longer answer; stop waiting on them after a few timeouts.
+    if ((this.networkFailures.get(url.host) ?? 0) >= 3) throw new Error(`HOST_UNREACHABLE: ${url.host}`);
     if (!robotsAllows(await this.policy(url), `${url.pathname}${url.search}`)) throw new Error(`ROBOTS_DISALLOWED: ${url.toString()}`);
     const done = await this.slot(url);
     try {
-      return await this.raw(url, options.maxBytes ?? this.maxBytes, options.form);
+      const result = await this.raw(url, options.maxBytes ?? this.maxBytes, options.form, options.timeoutMs);
+      this.networkFailures.delete(url.host);
+      return result;
+    } catch (error) {
+      if (!(error instanceof Error && error.message.startsWith("SOURCE_SIZE_EXCEEDED"))) {
+        this.networkFailures.set(url.host, (this.networkFailures.get(url.host) ?? 0) + 1);
+      }
+      throw error;
     } finally {
       done();
     }
@@ -221,9 +231,9 @@ export class PoliteCrawler {
     throw new Error(`DOWNLOAD_INCOMPLETE: ${received}${total ? `/${total}` : ""} bytes at ${url.toString()}`);
   }
 
-  private async raw(url: URL, maxBytes: number, form?: Record<string, string>): Promise<FetchedResource> {
+  private async raw(url: URL, maxBytes: number, form?: Record<string, string>, timeoutMs = this.timeoutMs): Promise<FetchedResource> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await undiciFetch(url, {
         method: form ? "POST" : "GET",

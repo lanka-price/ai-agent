@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Embedder } from "../../src/ingestion/embedder.js";
+import { isDailyQuotaError, type Embedder } from "../../src/ingestion/embedder.js";
+import { PoliteCrawler } from "../../src/ingestion/crawler.js";
+import { runSource, type SourceDefinition } from "../../src/ingestion/pipeline.js";
 import { SupabaseAgriWriter } from "../../src/ingestion/supabaseWriter.js";
 import type { EventChunk, ParsedAgriDocument } from "../../src/ingestion/types.js";
 import {
@@ -38,6 +40,10 @@ class MemoryRepository {
   }
   async expiredWarningIds(before: string) {
     return this.rows.filter((row) => row.metadata.doc_type === "disaster_warning" && (row.metadata.valid_until ?? "9") < before).map((row) => row.id);
+  }
+  public states: unknown[] = [];
+  async saveState(state: unknown) {
+    this.states.push(state);
   }
   async uploadImage(path: string) {
     this.uploads.push(path);
@@ -202,5 +208,30 @@ describe("SupabaseAgriRepository", () => {
     const url = await repo.uploadImage("slgap/banana-guide-abc123/1.png", new Uint8Array([1]), "image/png");
     expect(url).toBe("https://cdn/slgap/banana-guide-abc123/1.png");
     expect(upload).toHaveBeenCalledWith("slgap/banana-guide-abc123/1.png", expect.any(Uint8Array), expect.objectContaining({ upsert: true, contentType: "image/png" }));
+  });
+});
+
+describe("daily embedding quota", () => {
+  const quotaError = new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"quotaId":"EmbedContentRequestsPerDayPerUserPerProjectPerModel-FreeTier"}]}}');
+
+  it("is told apart from a per-minute limit", () => {
+    expect(isDailyQuotaError(quotaError)).toBe(true);
+    expect(isDailyQuotaError(new Error('429 RESOURCE_EXHAUSTED "quotaId":"EmbedContentRequestsPerMinutePerProject"'))).toBe(false);
+  });
+
+  it("stops the source after the first document instead of failing every remaining one", async () => {
+    const repo = new MemoryRepository();
+    const embedder = { ...fakeEmbedder(), embedDocuments: vi.fn().mockRejectedValue(new Error("EMBEDDING_DAILY_QUOTA: EmbedContentRequestsPerDay exhausted")) };
+    const source: SourceDefinition = {
+      key: "test", label: "test", cadence: "weekly",
+      discover: async () => [1, 2, 3].map((n) => ({
+        url: `https://example.org/${n}`, title: `Doc ${n}`, format: "custom" as const, docType: "guide" as const, sourceName: "Test",
+        load: async () => ({ ...guide(), url: `https://example.org/${n}`, images: [] }),
+      })),
+    };
+    const result = await runSource(source, { crawler: new PoliteCrawler(), refresh: true, ocr: false, images: false, dryRun: false, log: () => undefined }, repo as unknown as SupabaseAgriRepository, embedder);
+    expect(result).toMatchObject({ processed: 0, failed: 1, stopped: "EMBEDDING_DAILY_QUOTA" });
+    expect(embedder.embedDocuments).toHaveBeenCalledOnce();
+    expect(repo.states).toHaveLength(1);
   });
 });
