@@ -275,6 +275,7 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
           scope: dimensionsForText(text),
           authorityDomains: authorityDomainsFor(typeof row.source === "string" ? row.source : undefined, typeof row.url === "string" ? row.url : undefined),
           text: semanticSummary(text),
+          ...(Array.isArray(row.image_urls) && row.image_urls.length ? { image_urls: row.image_urls.slice(0, 3) } : {}),
         };
       }),
     };

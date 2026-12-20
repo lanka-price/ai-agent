@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { groundPresentation } from "../../src/graphs/farmer/verify.js";
+import { compactToolContent } from "../../src/graphs/farmer/evidence-scope.js";
+import { FARMER_SYSTEM_PROMPT } from "../../src/graphs/farmer/prompt.js";
 import { presentedReport, type CheckedAnswer } from "../../src/graphs/farmer/presentation.js";
 import { reportFromRecords } from "../../src/graphs/farmer/report.js";
 import type { ToolExecutionRecord } from "../../src/graphs/farmer/types.js";
@@ -38,6 +40,16 @@ describe("images from tool results survive the sentence checks", () => {
     ])];
     const images = reportFromRecords(records, []).filter((block) => block.type === "image");
     expect(images.map((block) => "url" in block && block.url)).toEqual([IMAGE(11), IMAGE(12), IMAGE(13)]);
+  });
+
+  it("lets the model see a corpus block's picture addresses so it can present them", () => {
+    const record = corpusRecord([{ ...aphidBlock, image_urls: [IMAGE(1), IMAGE(2), IMAGE(3), IMAGE(4)] }]);
+    const seen = JSON.parse(compactToolContent("search_rag", record.envelope)) as { data: { blocks: Array<{ image_urls?: string[] }> } };
+    expect(seen.data.blocks[0].image_urls).toEqual([IMAGE(1), IMAGE(2), IMAGE(3)]);
+  });
+
+  it("only says no official guide was found when neither the guide nor the corpus had anything", () => {
+    expect(FARMER_SYSTEM_PROMPT).toContain("Say that no official guide or source was found only when read_crop_guide gave no entry for this crop and problem AND search_rag returned no blocks");
   });
 
   it("does not show the same picture twice when the model also chose it", () => {
