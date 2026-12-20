@@ -34,9 +34,13 @@ const GLYPHS: Record<string, string> = {
   "î": "බී", "ì": "බි", "à": "ටී", "á": "ටි", "Ü": `ට${AL}`, "ä": "ඩි", "â": `ඩ${AL}`,
   "¿": "ළු", "Ö": "ළු", "¨": "ලු", "É": `ච${AL}`, "Ñ": "චි", "Õ": "ඟ", "Ó": "ථි", "ê": "ධි",
   "Å": "ඛි", "Ô": "ජී", "*": "ෆ",
+  "±": "දැ", "Þ": "දා", "¥": "දූ", "¢": "ඳි", "£": "ඳී", "ë": "ධී", "ð": "ජි", "Æ": "ලූ",
+  "ã": "ඩී", "À": "ඨී", "Á": "ඨි", "Ò": "ථි", "‚": "ණි", "Œ": "ණී", "ö": "ඹු", "ô": "ඹි",
+  "Ø": "ඤා", "í": `බ${AL}`, "Ê": `ඡ${AL}`, "þ": `ඡ${AL}`,
   C: `ක${HALF}`, "Ì": `ක${AL}${ZWJ}ෂ`,
   // punctuation that the fonts move off its usual key
   "'": ".", "\"": ",", "^": "(", "&": ")", "$": "/", "¡": ".",
+  "²": "•", "³": "•", "Ÿ": "°", "«": "×",
 };
 
 const MAX_KEY = Math.max(...Object.keys(GLYPHS).map((key) => key.length));
@@ -65,6 +69,8 @@ export function fmToUnicode(text: string): string {
   return mapGlyphs(text)
     .replace(PREFIX, "$2$1")
     .replaceAll(HALF, AL)
+    // Some typists key the vowel sign before the rakaransaya/yansaya ("YS%"); Unicode puts it after.
+    .replace(/([\u0DD2-\u0DD6\u0DD8])(\u0DCA\u200D[රය])/gu, "$2$1")
     // Typists sometimes key a sign twice; the font draws it once.
     .replace(/([\u0DCA\u0DCF-\u0DDF])\1+/gu, "$1")
     // NFC composes the moved ෙ with a following hal, aela-pilla or gayanukitta into ේ, ො, ෝ, ෞ.

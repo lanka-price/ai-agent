@@ -81,7 +81,8 @@ function runsFromXml(xml: string): PageText[] {
       const font = fonts.get(text[5]) ?? { size: 0, family: "" };
       const inner = text[6];
       const bold = /<b>/.test(inner) || /bold|black|heavy/i.test(font.family);
-      let value = decodeEntities(inner.replace(/<[^>]+>/g, ""));
+      // Symbol and Wingdings glyphs land in the private-use area; they are list bullets in these PDFs.
+      let value = decodeEntities(inner.replace(/<[^>]+>/g, "")).replace(/[\uF000-\uF0FF]/g, "•");
       if (isFmFont(font.family) && !SINHALA.test(value)) value = fmToUnicode(value);
       else if (isOtherLegacyFont(font.family) && /[A-Za-z]/.test(value)) legacyFont = true;
       runs.push({ text: value, top: Number(text[1]), left: Number(text[2]), width: Number(text[3]), height: Number(text[4]), size: font.size, bold });

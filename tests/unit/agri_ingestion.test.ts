@@ -106,6 +106,9 @@ describe("legacy FM Sinhala fonts", () => {
   it("converts FM glyph text to Unicode Sinhala", () => {
     expect(fmToUnicode("lDIs")).toBe("කෘෂි");
     expect(fmToUnicode("j.d")).toBe("වගා");
+    expect(fmToUnicode("±lafjk")).toBe("දැක්වෙන");
+    expect(fmToUnicode("YS%")).toBe("ශ්‍රී");
+    expect(fmToUnicode("² w‚")).toBe("• අණි");
   });
 
   it("recognises FM and other legacy subset fonts", () => {
