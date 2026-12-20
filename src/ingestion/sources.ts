@@ -329,7 +329,7 @@ const textbooks: SourceDefinition = {
       const list = await ctx.crawler.fetch(`${EDUPUB}SelectSyllabuss.php`, { form: { BookLanguage: set.language, BookGrade: set.grade } });
       if (list.status !== 200) continue;
       const $ = load(list.body.toString("utf8"));
-      const books = $("a.SelectSyllabuss").map((_, el) => ({ id: $(el).attr("bookId") ?? "", name: ($(el).attr("bookName") ?? "").replace(/\s+/g, " ").trim() })).get()
+      const books = $("a.SelectSyllabuss").map((_, el) => ({ id: $(el).attr("bookid") ?? "", name: ($(el).attr("bookname") ?? "").replace(/\s+/g, " ").trim() })).get()
         .filter((book) => book.id && TEXTBOOK_SUBJECT.test(book.name));
       for (const book of books) {
         const chapters = await ctx.crawler.fetch(`${EDUPUB}SelectChapter.php`, { form: { bookId: book.id, BookGrade: set.grade, BookLanguageView: set.view, bookName: book.name } });
