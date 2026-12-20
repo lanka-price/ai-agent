@@ -25,7 +25,7 @@ export function cropsIn(text: string): string[] {
   return [...new Set((text.match(new RegExp(CROP_WORD, "gi")) ?? []).map((crop) => crop.toLowerCase()))];
 }
 
-type Unsupported = "price" | "dose" | "rain" | "date" | "crop" | "season" | "diagnosis";
+type Unsupported = "price" | "dose" | "rain" | "date" | "crop" | "season" | "diagnosis" | "official";
 
 interface FactContext {
   allowedPrices: Set<string>;
@@ -33,10 +33,33 @@ interface FactContext {
   weatherOk: boolean;
   /** Crops the farmer named. Advice about them is not a crop suggestion. */
   mentioned: string[];
+  /** An official guide entry or an agri corpus block was retrieved for this answer. */
+  officialFound: boolean;
+}
+
+/**
+ * "No official guide was found". "The guide gives no specific treatment" is a different statement and
+ * does not match: only an official guide or source as a whole being absent does.
+ */
+const NO_OFFICIAL_SOURCE = /\bno official (?:guide|guidance|source|record|document)s?\b[^.]{0,40}\b(?:found|available)\b|\b(?:could not|couldn't|did not|didn't) find (?:an?|any) official (?:guide|source|record)|නිල\s*(?:මාර්ගෝපදේශයක්|මූලාශ්‍රයක්|සටහනක්|ලේඛනයක්|(?:වගා\s*)?උපදෙස්)[^.\n]{0,40}(?:හමු\s*නොවු|හමු\s*නොවී|හමු\s*වුණේ\s*නැ|නැත|නොමැත|නැහැ)|அதிகாரப்பூர்வ\s*(?:வழிகாட்டி|ஆதாரம்|குறிப்பு)[^.\n]{0,40}(?:கிடைக்கவில்லை|இல்லை)/iu;
+
+function officialFound(records: ToolExecutionRecord[]): boolean {
+  return records.some((record) => {
+    if (record.envelope.status !== "OK") return false;
+    if (record.name === "read_crop_guide") return true;
+    const blocks = (record.envelope.data as { blocks?: Array<{ id?: unknown }> } | undefined)?.blocks;
+    return record.name === "search_rag" && Array.isArray(blocks) && blocks.some((block) => String(block.id ?? "").startsWith("agri:"));
+  });
 }
 
 function factContext(records: ToolExecutionRecord[], mentioned: string[] = []): FactContext {
-  return { allowedPrices: priceNumbers(records), blob: evidenceBlob(records), weatherOk: records.some((record) => record.name === "get_weather_data" && record.envelope.status === "OK"), mentioned };
+  return {
+    allowedPrices: priceNumbers(records),
+    blob: evidenceBlob(records),
+    weatherOk: records.some((record) => record.name === "get_weather_data" && record.envelope.status === "OK"),
+    mentioned,
+    officialFound: officialFound(records),
+  };
 }
 
 /** What a sentence states that no tool result supports. Empty when the sentence adds nothing unverified. */
@@ -44,6 +67,7 @@ function unsupportedIn(sentence: string, ctx: FactContext): Unsupported[] {
   const rupees = [...sentence.matchAll(RUPEE)].map((match) => match[1].replace(/,/g, ""));
   if (rupees.some((value) => !ctx.allowedPrices.has(value) && !ctx.allowedPrices.has(String(Math.round(Number(value)))))) return ["price"];
   if (DOSE.test(sentence) && !ctx.blob.toLowerCase().includes(sentence.match(DOSE)?.[0]?.toLowerCase() ?? "\u0000")) return ["dose"];
+  if (ctx.officialFound && NO_OFFICIAL_SOURCE.test(sentence)) return ["official"];
   const problems: Unsupported[] = [];
   if (RAIN.test(sentence) && !ctx.weatherOk) problems.push("rain");
   if ((sentence.match(ISO_DATE) ?? []).some((date) => !ctx.blob.includes(date))) problems.push("date");
@@ -55,7 +79,7 @@ function unsupportedIn(sentence: string, ctx: FactContext): Unsupported[] {
 }
 
 const NOTE_FOR: Record<Unsupported, Parameters<typeof note>[1]> = {
-  price: "price", dose: "dose", rain: "rain", date: "price", crop: "crop", season: "rain", diagnosis: "diagnosis",
+  price: "price", dose: "dose", rain: "rain", date: "price", crop: "crop", season: "rain", diagnosis: "diagnosis", official: "official",
 };
 
 export const NO_RECORD = {
@@ -156,7 +180,7 @@ function latestOfficialPrice(records: ToolExecutionRecord[]): PriceFacts | undef
   return undefined;
 }
 
-function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop" | "relation" | "diagnosis"): string {
+function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop" | "relation" | "diagnosis" | "official"): string {
   const copy = {
     en: {
       price: "A rupee figure was removed because it was not in the official price record.",
@@ -166,6 +190,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       crop: "A crop suggestion was removed because that crop was not in the retrieved records.",
       relation: "A relationship was removed because no single record states it. Separate records were not joined into a new fact.",
       diagnosis: "A sentence that stated a diagnosis as certain was removed. Symptoms alone cannot confirm it.",
+      official: "A sentence saying no official source was found was removed, because an official source was retrieved.",
     },
     si: {
       price: "නිල මිල වාර්තාවේ නැති රුපියල් අගයක් ඉවත් කළා.",
@@ -175,6 +200,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       crop: "ලැබුණු වාර්තාවල නැති බෝග යෝජනාවක් ඉවත් කළා.",
       relation: "එක් වාර්තාවක නැති සම්බන්ධයක් ඉවත් කළා. වෙන වෙනම වාර්තා එකට ගලපන්නේ නැහැ.",
       diagnosis: "රෝගය නිශ්චිතව ඇතැයි කී වාක්‍යයක් ඉවත් කළා. ලක්ෂණ පමණක් රෝගය තහවුරු කරන්නේ නැහැ.",
+      official: "නිල මූලාශ්‍රයක් ලැබී තිබියදී නිල මූලාශ්‍රයක් හමු නොවූ බව කී වාක්‍යයක් ඉවත් කළා.",
     },
     ta: {
       price: "அதிகாரப்பூர்வ பதிவில் இல்லாத ரூபாய் தொகை நீக்கப்பட்டது.",
@@ -184,12 +210,13 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       crop: "பெற்ற பதிவுகளில் இல்லாத பயிர் பரிந்துரை நீக்கப்பட்டது.",
       relation: "ஒரு பதிவில் இல்லாத தொடர்பு நீக்கப்பட்டது. தனி பதிவுகள் இணைக்கப்படவில்லை.",
       diagnosis: "நோய் உறுதியாக உள்ளது என்று கூறிய வாக்கியம் நீக்கப்பட்டது. அறிகுறிகள் மட்டும் நோயை உறுதிப்படுத்தாது.",
+      official: "அதிகாரப்பூர்வ ஆதாரம் கிடைத்திருந்தும், அது கிடைக்கவில்லை என்று கூறிய வாக்கியம் நீக்கப்பட்டது.",
     },
   } as const;
   return copy[language][kind];
 }
 
-const REMOVAL_KINDS = ["price", "dose", "rain", "crop", "relation", "diagnosis"] as const;
+const REMOVAL_KINDS = ["price", "dose", "rain", "crop", "relation", "diagnosis", "official"] as const;
 const REMOVAL_NOTES = new Set((["en", "si", "ta"] as const).flatMap((language) => REMOVAL_KINDS.map((kind) => note(language, kind))));
 
 /** A check's own note that it removed something. A presented answer shows one line for all of them. */

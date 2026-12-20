@@ -52,6 +52,26 @@ describe("images from tool results survive the sentence checks", () => {
     expect(FARMER_SYSTEM_PROMPT).toContain("Say that no official guide or source was found only when read_crop_guide gave no entry for this crop and problem AND search_rag returned no blocks");
   });
 
+  it("removes 'no official guide was found' when an official corpus block was retrieved, and keeps 'the guide gives no specific treatment'", async () => {
+    const noGuide = "කෙසෙල් ගස්වල කුඩිත්තන් සඳහා මෙහි ඇති නිල මාර්ගෝපදේශයක් හමු නොවුණි.";
+    const noTreatment = "කෙසෙල්වල කුඩිත්තන් සඳහා මෙහි ඇති නිල මාර්ගෝපදේශයේ කෙසෙල් කුඩිත්තන්ට වෙනම ප්‍රතිකාරයක් හෝ ඖෂධ නාමයක් දී නැත.";
+    const answer: CheckedAnswer = {
+      summary: [`${noGuide} ${noTreatment}`],
+      sections: [{ title: "පාලනය", kind: "points", lines: ["රෝගී ගස් ඉවත් කරන්න.", "No official guide was found for banana aphids."] }],
+      metrics: [], images: [], limitations: ["මේ ගැන නිල සටහනක් මගේ මූලාශ්‍රවල නැත."],
+    };
+    const withCorpus = await groundPresentation(answer, [corpusRecord([aphidBlock])], "si");
+    expect(withCorpus.answer.summary.join(" ")).not.toContain("හමු නොවුණි");
+    expect(withCorpus.answer.summary.join(" ")).toContain(noTreatment);
+    expect(withCorpus.answer.sections[0].lines).toEqual(["රෝගී ගස් ඉවත් කරන්න."]);
+    expect(withCorpus.answer.limitations).toEqual([]);
+
+    const nothing: ToolExecutionRecord = { id: "r2", name: "search_rag", args: {}, envelope: { status: "NO_DATA", meta: { tool: "search_rag", latencyMs: 1 } } };
+    const withoutCorpus = await groundPresentation(answer, [nothing], "si");
+    expect(withoutCorpus.answer.summary.join(" ")).toContain("හමු නොවුණි");
+    expect(withoutCorpus.answer.sections[0].lines).toHaveLength(2);
+  });
+
   it("does not show the same picture twice when the model also chose it", () => {
     const answer: CheckedAnswer = { summary: ["Remove diseased plants."], sections: [], metrics: [], images: [{ url: IMAGE(11), caption: "Bunchy top" }], limitations: [] };
     const images = presentedReport(answer, [corpusRecord([aphidBlock])], []).filter((block) => block.type === "image");
