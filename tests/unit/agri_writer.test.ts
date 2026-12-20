@@ -1,0 +1,206 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { describe, expect, it, vi } from "vitest";
+import type { Embedder } from "../../src/ingestion/embedder.js";
+import { SupabaseAgriWriter } from "../../src/ingestion/supabaseWriter.js";
+import type { EventChunk, ParsedAgriDocument } from "../../src/ingestion/types.js";
+import {
+  agriContentHash, SupabaseAgriRepository, type NewAgriRow, type StoredAgriRow,
+} from "../../src/repositories/supabase_agri_repository.js";
+
+/** In-memory agri_documents with the same (content_hash, source_url) uniqueness as Postgres. */
+class MemoryRepository {
+  public rows: Array<StoredAgriRow & { content: string }> = [];
+  public uploads: string[] = [];
+  private nextId = 1;
+
+  async rowsForSource(url: string) {
+    return this.rows.filter((row) => row.metadata.source_url === url);
+  }
+  async hasSource(url: string) {
+    return this.rows.some((row) => row.metadata.source_url === url);
+  }
+  async insertRows(rows: NewAgriRow[]) {
+    let inserted = 0;
+    for (const row of rows) {
+      const hash = agriContentHash(row.content);
+      if (this.rows.some((stored) => stored.contentHash === hash && stored.metadata.source_url === row.metadata.source_url)) continue;
+      this.rows.push({ id: this.nextId++, contentHash: hash, content: row.content, metadata: row.metadata });
+      inserted += 1;
+    }
+    return inserted;
+  }
+  async deleteIds(ids: number[]) {
+    this.rows = this.rows.filter((row) => !ids.includes(row.id));
+    return ids.length;
+  }
+  async rowsForEvent(key: string) {
+    return this.rows.filter((row) => row.metadata.event_key === key);
+  }
+  async expiredWarningIds(before: string) {
+    return this.rows.filter((row) => row.metadata.doc_type === "disaster_warning" && (row.metadata.valid_until ?? "9") < before).map((row) => row.id);
+  }
+  async uploadImage(path: string) {
+    this.uploads.push(path);
+    return `https://example.supabase.co/storage/v1/object/public/agri-images/${path}`;
+  }
+}
+
+function fakeEmbedder(): Embedder & { calls: number } {
+  const embedder = {
+    provider: "fake", model: "fake", dimensions: 3, calls: 0,
+    async embedDocuments(texts: string[]) {
+      embedder.calls += texts.length;
+      return texts.map(() => [1, 0, 0]);
+    },
+    async embedQuery() {
+      return [1, 0, 0];
+    },
+  };
+  return embedder;
+}
+
+/** A 200x200 PNG header padded past the 20 KB minimum. */
+function png(): Uint8Array {
+  const bytes = new Uint8Array(30 * 1024);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 200, 0, 0, 0, 200]);
+  return bytes;
+}
+
+const paragraph = (topic: string) => Array.from({ length: 12 }, (_, i) => `${topic} step ${i} tells the farmer what to do this week in the field.`).join(" ");
+
+function guide(text = paragraph("Weevil")): ParsedAgriDocument {
+  return {
+    url: "https://slgap.doa.gov.lk/files/Banana%20Guide.pdf",
+    title: "කෙසෙල් වගා මාර්ගෝපදේශය",
+    language: "si",
+    publishedDate: "2025-06-01",
+    sections: [{ heading: "Pest control", text, page: 4 }, { heading: "Harvest", text: paragraph("Harvest"), page: 5 }],
+    images: [{ sourceUrl: "https://slgap.doa.gov.lk/img/weevil.png", bytes: png(), page: 4 }],
+    quality: "ok",
+    warnings: [],
+  };
+}
+
+const defaults = { source_name: "DOA SL-GAP", crop: "banana", district: null, doc_type: "guide" as const };
+
+describe("SupabaseAgriWriter documents", () => {
+  it("stores chunks with full metadata and images under {source}/{slug}/{n}.{ext}", async () => {
+    const repo = new MemoryRepository();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, fakeEmbedder());
+    const stats = await writer.writeDocument("slgap", guide(), defaults);
+    expect(stats.inserted).toBe(stats.chunks);
+    expect(stats.images).toBe(1);
+    expect(repo.uploads[0]).toMatch(/^slgap\/banana-guide-[0-9a-f]{6}\/1\.png$/);
+    const meta = repo.rows[0].metadata;
+    expect(meta).toMatchObject({
+      source_name: "DOA SL-GAP", source_url: guide().url, doc_title: "කෙසෙල් වගා මාර්ගෝපදේශය", crop: "banana",
+      district: null, language: "si", published_date: "2025-06-01", doc_type: "guide", page: 4, quality: "ok",
+    });
+    expect(meta.image_urls).toEqual([expect.stringContaining("/agri-images/slgap/")]);
+    const harvest = repo.rows.find((row) => row.metadata.page === 5)!;
+    expect(harvest.metadata.image_urls).toEqual([]);
+  });
+
+  it("creates no duplicates and no new embeddings when the same document is ingested again", async () => {
+    const repo = new MemoryRepository();
+    const embedder = fakeEmbedder();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, embedder);
+    const first = await writer.writeDocument("slgap", guide(), defaults);
+    const calls = embedder.calls;
+    const second = await writer.writeDocument("slgap", guide(), defaults);
+    expect(second).toMatchObject({ inserted: 0, unchanged: first.chunks, deleted: 0 });
+    expect(embedder.calls).toBe(calls);
+    expect(repo.rows).toHaveLength(first.chunks);
+  });
+
+  it("replaces only the chunks that changed", async () => {
+    const repo = new MemoryRepository();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, fakeEmbedder());
+    const first = await writer.writeDocument("slgap", guide(), defaults);
+    const second = await writer.writeDocument("slgap", guide(paragraph("Thrips")), defaults);
+    expect(second.inserted).toBeGreaterThan(0);
+    expect(second.deleted).toBe(second.inserted);
+    expect(second.unchanged).toBe(first.chunks - second.inserted);
+    expect(repo.rows.some((row) => row.content.includes("Weevil"))).toBe(false);
+  });
+});
+
+function warning(key: string, issued: string, content: string, validUntil = "2099-01-01T00:00:00.000Z"): EventChunk {
+  return { content, metadata: { event_key: key, event_type: "landslide_warning", issued_at: issued, valid_until: validUntil, district: "Badulla" } };
+}
+
+describe("SupabaseAgriWriter disaster events", () => {
+  const eventDefaults = { source_name: "NBRO via DMC", crop: null, district: null, doc_title: "Landslide warning", source_url: "https://www.dmc.gov.lk/l.pdf" };
+
+  it("keeps one live row per event and lets a newer bulletin replace it", async () => {
+    const repo = new MemoryRepository();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, fakeEmbedder());
+    await writer.writeEvents([warning("landslide:badulla", "2026-12-19T10:00:00.000Z", "Level 1 for Badulla")], eventDefaults);
+    const stats = await writer.writeEvents([warning("landslide:badulla", "2026-12-20T10:00:00.000Z", "Level 2 for Badulla")], eventDefaults);
+    expect(stats).toMatchObject({ inserted: 1, deleted: 1 });
+    expect(repo.rows.map((row) => row.content)).toEqual(["Level 2 for Badulla"]);
+    expect(repo.rows[0].metadata).toMatchObject({ doc_type: "disaster_warning", district: "Badulla", published_date: "2026-12-20" });
+  });
+
+  it("ignores an older or identical bulletin", async () => {
+    const repo = new MemoryRepository();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, fakeEmbedder());
+    await writer.writeEvents([warning("landslide:badulla", "2026-12-20T10:00:00.000Z", "Level 2 for Badulla")], eventDefaults);
+    const older = await writer.writeEvents([warning("landslide:badulla", "2026-12-18T10:00:00.000Z", "Level 1 for Badulla")], eventDefaults);
+    const same = await writer.writeEvents([warning("landslide:badulla", "2026-12-20T10:00:00.000Z", "Level 2 for Badulla")], eventDefaults);
+    expect(older).toMatchObject({ inserted: 0, unchanged: 1 });
+    expect(same).toMatchObject({ inserted: 0, unchanged: 1 });
+    expect(repo.rows).toHaveLength(1);
+  });
+
+  it("drops warnings that expired more than two days ago", async () => {
+    const repo = new MemoryRepository();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, fakeEmbedder());
+    await writer.writeEvents([warning("landslide:kegalle", "2020-01-01T00:00:00.000Z", "Old Kegalle warning", "2020-01-02T00:00:00.000Z")], eventDefaults);
+    expect(repo.rows).toHaveLength(0);
+  });
+});
+
+function mockClient() {
+  const rpc = vi.fn().mockResolvedValue({
+    data: [{ id: "7", content: "Banana weevil control", metadata: { crop: "banana", image_urls: ["https://x/1.png"] }, similarity: 0.8, lexical_rank: 0.2, score: 0.62 }],
+    error: null,
+  });
+  const upserts: Array<{ rows: unknown[]; options: unknown }> = [];
+  const from = vi.fn(() => ({
+    upsert: (rows: unknown[], options: unknown) => {
+      upserts.push({ rows, options });
+      return { select: async () => ({ data: rows.map((_, i) => ({ id: i })), error: null }) };
+    },
+  }));
+  const upload = vi.fn().mockResolvedValue({ error: null });
+  const storage = { from: vi.fn(() => ({ upload, getPublicUrl: (path: string) => ({ data: { publicUrl: `https://cdn/${path}` } }) })) };
+  return { client: { rpc, from, storage } as unknown as SupabaseClient, rpc, upserts, upload };
+}
+
+describe("SupabaseAgriRepository", () => {
+  it("calls match_documents with the embedding, text and only non-empty filters", async () => {
+    const { client, rpc } = mockClient();
+    const repo = new SupabaseAgriRepository(() => client);
+    const hits = await repo.matchDocuments([0.1, 0.2], "කෙසෙල් පළිබෝධ", 5, { crop: "banana", district: " ", language: undefined });
+    expect(rpc).toHaveBeenCalledWith("match_documents", { query_embedding: "[0.1,0.2]", query_text: "කෙසෙල් පළිබෝධ", match_count: 5, filter: { crop: "banana" } });
+    expect(hits).toEqual([{ id: 7, content: "Banana weevil control", metadata: { crop: "banana", image_urls: ["https://x/1.png"] }, similarity: 0.8, lexicalRank: 0.2, score: 0.62 }]);
+  });
+
+  it("inserts in batches of 100 and ignores rows that already exist", async () => {
+    const { client, upserts } = mockClient();
+    const repo = new SupabaseAgriRepository(() => client);
+    const rows = Array.from({ length: 250 }, (_, i) => ({ content: `c${i}`, metadata: { source_url: "u" } as never, embedding: [i] }));
+    expect(await repo.insertRows(rows)).toBe(250);
+    expect(upserts.map((call) => call.rows.length)).toEqual([100, 100, 50]);
+    expect(upserts[0].options).toEqual({ onConflict: "content_hash,source_url", ignoreDuplicates: true });
+  });
+
+  it("uploads images with upsert so reruns keep the same public URL", async () => {
+    const { client, upload } = mockClient();
+    const repo = new SupabaseAgriRepository(() => client);
+    const url = await repo.uploadImage("slgap/banana-guide-abc123/1.png", new Uint8Array([1]), "image/png");
+    expect(url).toBe("https://cdn/slgap/banana-guide-abc123/1.png");
+    expect(upload).toHaveBeenCalledWith("slgap/banana-guide-abc123/1.png", expect.any(Uint8Array), expect.objectContaining({ upsert: true, contentType: "image/png" }));
+  });
+});
