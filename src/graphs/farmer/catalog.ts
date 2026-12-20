@@ -128,7 +128,8 @@ export const toolCatalog: FarmerToolSpec[] = [
       + GUIDE_CROPS.map((crop) => `${crop.key} = ${crop.names.en} / ${crop.names.si} / ${crop.names.ta}`).join("; ") + ".",
     schema: z.object({
       crop: z.enum(GUIDE_CROPS.map((crop) => crop.key) as [string, ...string[]]),
-      section: z.union([z.number().int().min(0).max(120), z.literal("harvest")]).optional()
+      // Gemini rejects the "const" that z.literal emits in a function declaration; enum is accepted everywhere.
+      section: z.union([z.number().int().min(0).max(120), z.enum(["harvest"])]).optional()
         .describe('Entry number from the list, or "harvest". Leave it out to get the list.'),
     }),
   },
