@@ -107,7 +107,9 @@ export function parseHtml(html: string, pageUrl: string, options: { wholeDocumen
       const height = Number($(el).attr("height") ?? 0);
       if (url && !SKIP_IMAGE.test(url) && !(width && width < 120) && !(height && height < 120) && !seenImages.has(url)) {
         seenImages.add(url);
-        images.push({ sourceUrl: url, alt: clean($(el).attr("alt") ?? "") || undefined, sectionIndex: sections.length });
+        const alt = clean($(el).attr("alt") ?? "") || undefined;
+        const caption = clean($(el).closest("figure").find("figcaption").first().text()).slice(0, 300) || alt;
+        images.push({ sourceUrl: url, alt, sectionIndex: sections.length, ...(caption ? { caption } : {}) });
       }
       return;
     }

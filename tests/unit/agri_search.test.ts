@@ -78,6 +78,23 @@ describe("searchAgriCorpus", () => {
     expect(match.mock.calls[1][2]).toBe(8);
   });
 
+  it("shows only pictures of the pest the farmer asked about", async () => {
+    const pictures = {
+      image_urls: ["https://cdn/weevil.png", "https://cdn/aphid.png", "https://cdn/field.png"],
+      image_topics: ["weevil", "aphid,bunchy_top", ""],
+    };
+    const aphidNeed = { ...need("banana"), originalMessage: "කෙසෙල් ගස්වල කුඩිත්තන් පාලනය කරන්නේ කොහොමද?" };
+    const asked = await realSearch("කෙසෙල් කුඩිත්තා පාලනය", aphidNeed, undefined, deps([
+      hit(1, 0.62, pictures),
+      hit(2, 0.6, { image_urls: ["https://cdn/untagged.png"] }),
+    ]));
+    expect(asked.kind).toBe("hit");
+    if (asked.kind === "hit") expect(asked.blocks.flatMap((block) => block.image_urls ?? [])).toEqual(["https://cdn/aphid.png"]);
+
+    const general = await realSearch("කෙසෙල් වගාව", { ...need("banana"), originalMessage: "කෙසෙල් වගා කරන්නේ කොහොමද?" }, undefined, deps([hit(1, 0.62, pictures)]));
+    if (general.kind === "hit") expect(general.blocks[0].image_urls).toHaveLength(3);
+  });
+
   it("leaves price questions to the price lane", async () => {
     const match = vi.fn();
     const outcome = await realSearch("කෙසෙල් මිල කීයද", undefined, undefined, { embedQuery: async () => [1], match });

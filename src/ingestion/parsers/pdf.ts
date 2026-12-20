@@ -5,6 +5,7 @@ import type { AgriLanguage, ImageCandidate, ParsedAgriDocument, Section } from "
 import { fmToUnicode, isFmFont, isOtherLegacyFont } from "./fm-sinhala.js";
 import { OCR_LOW_CONFIDENCE, ocrPdfPages, runTool } from "./ocr.js";
 import { MIN_IMAGE_BYTES, usableImage } from "../images.js";
+import { CERTIFICATE_TEXT, pestTopics } from "../pest-topics.js";
 
 export interface PdfParseOptions {
   title?: string;
@@ -17,9 +18,10 @@ export interface PdfParseOptions {
   workDir: string;
 }
 
-interface Run { text: string; top: number; left: number; width: number; height: number; size: number; bold: boolean }
+export interface Run { text: string; top: number; left: number; width: number; height: number; size: number; bold: boolean }
 interface Line { text: string; top: number; height: number; size: number; bold: boolean; page: number }
-interface PageText { page: number; height: number; lines: Line[]; legacyFont: boolean }
+interface PageText { page: number; height: number; lines: Line[]; legacyFont: boolean; runs: Run[] }
+export interface Box { top: number; left: number; width: number; height: number }
 
 const SINHALA = /[\u0D80-\u0DFF]/u;
 const SINHALA_ALL = /[\u0D80-\u0DFF]/gu;
@@ -87,7 +89,7 @@ function runsFromXml(xml: string): PageText[] {
       else if (isOtherLegacyFont(font.family) && /[A-Za-z]/.test(value)) legacyFont = true;
       runs.push({ text: value, top: Number(text[1]), left: Number(text[2]), width: Number(text[3]), height: Number(text[4]), size: font.size, bold });
     }
-    pages.push({ page, height, lines: linesFromRuns(runs, page), legacyFont });
+    pages.push({ page, height, lines: linesFromRuns(runs, page), legacyFont, runs });
   }
   return pages;
 }
@@ -201,12 +203,75 @@ function sectionsFromPages(pages: PageText[]): Section[] {
 
 /** A page about pests or diseases. Its photos help a farmer recognise the problem, so they are kept first. */
 const PEST_PAGE = /පළිබෝධ|රෝග|කෘමි|කුඩිත්ත|ගුල්ල|දිලීර|වෛරස|පණු|මැක්ක|pest|disease|insect|aphid|weevil|borer|fung|virus|blight|wilt|\brot\b|mite|பூச்சி|நோய்|பீடை/iu;
+const CAPTION_START = /^\W*(?:රූපය|රූප\s*සටහන|රූ\s*\.|fig(?:ure)?\.?|plate|photo|படம்|சித்திரம்)\s*[\d(]/iu;
+
+/** Runs grouped into lines and read top to bottom, left to right. */
+function textBlock(runs: Run[], maxLines: number, fromBottom = false): string {
+  const lines: Run[][] = [];
+  for (const run of [...runs].sort((a, b) => a.top - b.top || a.left - b.left)) {
+    const line = lines.find((candidate) => Math.abs(candidate[0].top - run.top) <= Math.max(4, run.height * 0.4));
+    if (line) line.push(run);
+    else lines.push([run]);
+  }
+  const ordered = fromBottom ? [...lines].reverse() : lines;
+  const looks = (line: Run[]) => ({ bold: line.every((run) => run.bold), size: Math.max(...line.map((run) => run.size)) });
+  const block: Run[][] = [];
+  for (const line of ordered) {
+    const previous = block.at(-1);
+    if (previous) {
+      const [a, b] = [looks(previous), looks(line)];
+      // A caption ends at a gap, at a heading in another weight or size, or where the next caption starts.
+      if (Math.abs(line[0].top - previous[0].top) > Math.max(line[0].height, previous[0].height) * 1.9) break;
+      if (a.bold !== b.bold || (a.size && b.size && Math.abs(a.size - b.size) > Math.max(a.size, b.size) * 0.15)) break;
+      if (!fromBottom && CAPTION_START.test(line.map((run) => run.text).join(" "))) break;
+    }
+    block.push(line);
+    if (block.length >= maxLines) break;
+  }
+  if (fromBottom) block.reverse();
+  return block.map((line) => line.sort((a, b) => a.left - b.left).map((run) => run.text.trim()).join(" ")).join(" ").replace(/\s+/g, " ").trim();
+}
 
 /**
- * Every usable figure, then at most maxImages of them: pages about pests and diseases first, the rest in
- * page order. The result keeps page order so image numbering follows the document.
+ * The caption of a figure: numbered text just below or above it, else the nearest lines below or above,
+ * else the text printed beside it.
  */
-async function extractImages(pdfPath: string, workDir: string, sourceUrl: string, maxImages: number, pestPages: Set<number>): Promise<ImageCandidate[]> {
+export function figureCaption(box: Box, runs: Run[]): string | undefined {
+  const right = box.left + box.width;
+  const bottom = box.top + box.height;
+  const across = (run: Run) => {
+    const centre = run.left + run.width / 2;
+    return Boolean(run.text.trim()) && centre > box.left - 20 && centre < right + 20;
+  };
+  const below = textBlock(runs.filter((run) => across(run) && run.top >= bottom - 4 && run.top <= bottom + 70), 3);
+  const above = textBlock(runs.filter((run) => across(run) && run.top + run.height <= box.top + 4 && run.top + run.height >= box.top - 60), 3, true);
+  if (CAPTION_START.test(below)) return below;
+  if (CAPTION_START.test(above)) return above;
+  const near = below || above;
+  if (near) return near.slice(0, 200);
+  const beside = runs.filter((run) => run.text.trim() && run.top < bottom && run.top + run.height > box.top
+    && (Math.abs(box.left - (run.left + run.width)) < 60 || Math.abs(run.left - right) < 60));
+  return textBlock(beside, 4).slice(0, 300) || undefined;
+}
+
+/** Where each figure is drawn, from pdftohtml, keyed by page in drawing order. */
+async function figureBoxes(pdfPath: string, workDir: string, first: number, last: number): Promise<Map<number, Box[]>> {
+  await runTool("pdftohtml", ["-xml", "-q", "-f", String(first), "-l", String(last), pdfPath, join(workDir, "fig")], 300_000);
+  const xml = await readFile(join(workDir, "fig.xml"), "utf8");
+  const boxes = new Map<number, Box[]>();
+  for (const page of xml.matchAll(/<page number="(\d+)"[^>]*>([\s\S]*?)<\/page>/g)) {
+    boxes.set(Number(page[1]), [...page[2].matchAll(/<image top="(-?\d+)" left="(-?\d+)" width="(\d+)" height="(\d+)"/g)]
+      .map((image) => ({ top: Number(image[1]), left: Number(image[2]), width: Number(image[3]), height: Number(image[4]) })));
+  }
+  return boxes;
+}
+
+/**
+ * Every usable figure with its caption, then at most maxImages of them: figures captioned with a pest or
+ * disease first, then figures on pest pages, then the rest. Cover-page and certificate figures are dropped.
+ * The result keeps page order so image numbering follows the document.
+ */
+async function extractImages(pdfPath: string, workDir: string, sourceUrl: string, maxImages: number, pages: PageText[]): Promise<ImageCandidate[]> {
   const listing = await runTool("pdfimages", ["-list", pdfPath]);
   const rows = listing.split("\n").slice(2).map((line) => line.trim().split(/\s+/)).filter((cols) => cols.length >= 12);
   const pagesPerObject = new Map<string, Set<number>>();
@@ -219,17 +284,44 @@ async function extractImages(pdfPath: string, workDir: string, sourceUrl: string
   for (const cols of rows) {
     const [page, num, type, width, height] = [Number(cols[0]), Number(cols[1]), cols[2], Number(cols[3]), Number(cols[4])];
     const repeated = (pagesPerObject.get(`${cols[10]}-${cols[11]}`)?.size ?? 0) >= 3;
-    if (type === "image" && width >= 150 && height >= 120 && !repeated) keep.set(num, page);
+    if (type === "image" && page > 1 && width >= 150 && height >= 120 && !repeated) keep.set(num, page);
   }
   if (!keep.size) return [];
+
+  // pdfimages and pdftohtml both list a page's figures in drawing order; the aspect ratio confirms each pair.
+  const captions = new Map<number, string>();
+  try {
+    const keptPages = [...keep.values()];
+    const boxes = await figureBoxes(pdfPath, workDir, Math.min(...keptPages), Math.max(...keptPages));
+    const runsByPage = new Map(pages.map((page) => [page.page, page.runs]));
+    const cursor = new Map<number, number>();
+    for (const cols of rows) {
+      const [page, num, type, width, height] = [Number(cols[0]), Number(cols[1]), cols[2], Number(cols[3]), Number(cols[4])];
+      if (type !== "image" || !boxes.has(page)) continue;
+      const onPage = boxes.get(page)!;
+      const start = cursor.get(page) ?? 0;
+      const ratio = width / Math.max(height, 1);
+      const offset = onPage.slice(start, start + 3).findIndex((box) => Math.abs(box.width / Math.max(box.height, 1) / ratio - 1) < 0.12);
+      if (offset < 0) continue;
+      cursor.set(page, start + offset + 1);
+      if (!keep.has(num)) continue;
+      const caption = figureCaption(onPage[start + offset], runsByPage.get(page) ?? []);
+      if (caption) captions.set(num, caption);
+    }
+  } catch {
+    // Without positions every figure is uncaptioned and is linked only to chunks about no particular pest.
+  }
   await runTool("pdfimages", ["-png", pdfPath, join(workDir, "img")], 300_000);
   const files = (await readdir(workDir)).filter((name) => /^img-\d+\.png$/.test(name)).sort();
   const images: ImageCandidate[] = [];
   const seen = new Set<string>();
+  const certificatePages = new Set(pages.filter((page) => CERTIFICATE_TEXT.test(page.lines.map((line) => line.text).join(" "))).map((page) => page.page));
   for (const name of files) {
     const num = Number(name.match(/^img-(\d+)\.png$/)![1]);
     const page = keep.get(num);
     if (page === undefined) continue;
+    const caption = captions.get(num);
+    if (caption ? CERTIFICATE_TEXT.test(caption) : certificatePages.has(page)) continue;
     const path = join(workDir, name);
     if ((await stat(path)).size < MIN_IMAGE_BYTES) continue;
     const bytes = await readFile(path);
@@ -237,10 +329,15 @@ async function extractImages(pdfPath: string, workDir: string, sourceUrl: string
     const fingerprint = `${bytes.byteLength}:${bytes.subarray(0, 64).toString("hex")}:${bytes.subarray(-64).toString("hex")}`;
     if (seen.has(fingerprint)) continue;
     seen.add(fingerprint);
-    images.push({ sourceUrl: `${sourceUrl}#page=${page}`, bytes, page });
+    images.push({ sourceUrl: `${sourceUrl}#page=${page}`, bytes, page, ...(caption ? { caption } : {}) });
   }
   if (images.length <= maxImages) return images;
-  const chosen = new Set([...images.filter((image) => pestPages.has(image.page!)), ...images].slice(0, maxImages));
+  const pestPages = new Set(pages.filter((page) => PEST_PAGE.test(page.lines.map((line) => line.text).join(" "))).map((page) => page.page));
+  const chosen = new Set([
+    ...images.filter((image) => pestTopics(image.caption).length),
+    ...images.filter((image) => pestPages.has(image.page!)),
+    ...images,
+  ].slice(0, maxImages));
   return images.filter((image) => chosen.has(image));
 }
 
@@ -309,6 +406,7 @@ export async function parsePdf(bytes: Uint8Array, url: string, options: PdfParse
     if (page.legacyFont || sinhalaGarbleScore(text) > 0.05 || legacyAsciiScore(text) > 0.2) {
       unreadable.push(page.page);
       page.lines = [];
+      page.runs = [];
       pageQuality[page.page] = { quality: "garbled_text_layer" };
     } else {
       if (letters < 40) textless.push(page.page);
@@ -346,8 +444,7 @@ export async function parsePdf(bytes: Uint8Array, url: string, options: PdfParse
   let images: ImageCandidate[] = [];
   if (options.images !== false) {
     try {
-      const pestPages = new Set(pages.filter((page) => PEST_PAGE.test(page.lines.map((line) => line.text).join(" "))).map((page) => page.page));
-      images = await extractImages(pdfPath, options.workDir, url, options.maxImages ?? 40, pestPages);
+      images = await extractImages(pdfPath, options.workDir, url, options.maxImages ?? 40, pages);
     } catch (error) {
       warnings.push(`PDF_IMAGES_FAILED: ${error instanceof Error ? error.message.slice(0, 120) : "unknown"}`);
     }

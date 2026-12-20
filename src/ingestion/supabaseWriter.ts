@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chunkSections, type Chunk } from "./chunker.js";
 import type { Embedder } from "./embedder.js";
 import { usableImage } from "./images.js";
+import { pestTopics } from "./pest-topics.js";
 import type { AgriChunkMetadata, EventChunk, ImageCandidate, ParsedAgriDocument, StoredImage } from "./types.js";
 import { agriContentHash, type NewAgriRow, type SupabaseAgriRepository } from "../repositories/supabase_agri_repository.js";
 
@@ -43,11 +44,35 @@ export function docSlug(url: string): string {
   return ascii ? `${ascii}-${hash}` : hash;
 }
 
-/** Image of a chunk: same page for PDFs, same or neighbouring section for web pages. */
+/** Bump when the rules below change, so a refresh re-links every chunk. */
+const LINK_RULES = "topics-1";
+
+/** What a picture shows: its caption's pests and diseases, else the document's, when the title names exactly one. */
+function imageTopics(candidate: ImageCandidate, title: string): string[] {
+  const named = pestTopics(candidate.caption ?? candidate.alt);
+  if (named.length) return named;
+  const fromTitle = pestTopics(title);
+  return fromTitle.length === 1 ? fromTitle : [];
+}
+
+/**
+ * Pictures of a chunk: on the same page (PDFs) or section (web pages), and showing a pest or disease the
+ * chunk names. A picture of no particular problem goes only with a chunk that names none.
+ */
 function imagesForChunk(chunk: Chunk, images: StoredImage[]): StoredImage[] {
   const onPage = images.filter((image) => image.page !== undefined && chunk.pages.includes(image.page));
   const inSection = images.filter((image) => image.sectionIndex !== undefined && chunk.sectionIndexes.includes(image.sectionIndex));
-  return [...new Set([...onPage, ...inSection])].slice(0, MAX_IMAGES_PER_CHUNK);
+  const topics = pestTopics(chunk.content);
+  return [...new Set([...onPage, ...inSection])]
+    .filter((image) => (image.topics.length ? image.topics.some((topic) => topics.includes(topic)) : !topics.length))
+    .slice(0, MAX_IMAGES_PER_CHUNK);
+}
+
+function imageMetadata(images: StoredImage[]): Pick<AgriChunkMetadata, "image_urls" | "image_sources" | "image_topics"> {
+  return {
+    image_urls: images.map((image) => image.publicUrl),
+    ...(images.length ? { image_sources: images.map((image) => image.sourceUrl), image_topics: images.map((image) => image.topics.join(",")) } : {}),
+  };
 }
 
 export class SupabaseAgriWriter {
@@ -61,15 +86,16 @@ export class SupabaseAgriWriter {
     this.options.log?.(message);
   }
 
-  /** Changes when the document's pictures or the per-document limit change. */
+  /** Changes when the document's pictures, their captions, the per-document limit or the linking rules change. */
   private imageVersion(candidates: ImageCandidate[]): string | undefined {
     if (this.options.images === false || !candidates.length) return undefined;
     const max = this.options.maxImagesPerDocument ?? DEFAULT_MAX_IMAGES;
-    const key = candidates.map((candidate) => `${candidate.sourceUrl}:${candidate.bytes?.byteLength ?? ""}`).join("|");
-    return createHash("sha256").update(`${max}|${key}`).digest("hex").slice(0, 12);
+    const key = candidates.map((candidate) => `${candidate.sourceUrl}:${candidate.bytes?.byteLength ?? ""}:${candidate.caption ?? candidate.alt ?? ""}`).join("|");
+    return createHash("sha256").update(`${LINK_RULES}|${max}|${key}`).digest("hex").slice(0, 12);
   }
 
-  private async storeImages(sourceKey: string, url: string, candidates: ImageCandidate[], version?: string): Promise<StoredImage[]> {
+  private async storeImages(sourceKey: string, doc: ParsedAgriDocument, version?: string): Promise<StoredImage[]> {
+    const { url, images: candidates } = doc;
     if (this.options.images === false || this.options.dryRun || !candidates.length) return [];
     const stored: StoredImage[] = [];
     const slug = docSlug(url);
@@ -84,7 +110,7 @@ export class SupabaseAgriWriter {
         const uploaded = await this.repository.uploadImage(path, bytes, info.contentType);
         // A re-uploaded path can hold a different picture; the version keeps a CDN copy of the old one from being served.
         const publicUrl = version ? `${uploaded}?v=${version}` : uploaded;
-        stored.push({ publicUrl, sourceUrl: candidate.sourceUrl, page: candidate.page, sectionIndex: candidate.sectionIndex });
+        stored.push({ publicUrl, sourceUrl: candidate.sourceUrl, page: candidate.page, sectionIndex: candidate.sectionIndex, topics: imageTopics(candidate, doc.title) });
       } catch (error) {
         this.log(`image skipped ${candidate.sourceUrl}: ${error instanceof Error ? error.message.slice(0, 120) : "unknown"}`);
       }
@@ -112,19 +138,17 @@ export class SupabaseAgriWriter {
       return { chunks: chunks.length, inserted: 0, unchanged: chunks.length, deleted, images: 0 };
     }
 
-    const images = await this.storeImages(sourceKey, doc.url, doc.images, imageVersion);
+    const images = await this.storeImages(sourceKey, doc, imageVersion);
     let relinked = 0;
     if (relink.length && !this.options.dryRun) {
       const byHash = new Map(chunks.map((chunk) => [agriContentHash(chunk.content), chunk]));
       for (const row of relink) {
-        const chunkImages = imagesForChunk(byHash.get(row.contentHash)!, images);
+        const { image_sources: _sources, image_topics: _topics, ...rest } = row.metadata;
         const metadata: AgriChunkMetadata = {
-          ...row.metadata,
-          image_urls: chunkImages.map((image) => image.publicUrl),
-          image_sources: chunkImages.map((image) => image.sourceUrl),
+          ...rest,
+          ...imageMetadata(imagesForChunk(byHash.get(row.contentHash)!, images)),
           image_version: imageVersion,
         };
-        if (!metadata.image_sources?.length) delete metadata.image_sources;
         await this.repository.updateMetadata(row.id, metadata);
         relinked += 1;
       }
@@ -145,8 +169,7 @@ export class SupabaseAgriWriter {
         doc_title: doc.title,
         language,
         published_date: doc.publishedDate ?? defaults.published_date ?? null,
-        image_urls: chunkImages.map((image) => image.publicUrl),
-        image_sources: chunkImages.map((image) => image.sourceUrl),
+        ...imageMetadata(chunkImages),
         ...(imageVersion ? { image_version: imageVersion } : {}),
         section: chunk.heading,
         page,
@@ -154,7 +177,6 @@ export class SupabaseAgriWriter {
         quality: pageQuality?.quality ?? doc.quality,
         ...(pageQuality?.ocrConfidence !== undefined ? { ocr_confidence: pageQuality.ocrConfidence } : {}),
       };
-      if (!metadata.image_sources?.length) delete metadata.image_sources;
       if (metadata.section === undefined) delete metadata.section;
       if (metadata.page === undefined) delete metadata.page;
       return { content: chunk.content, metadata };

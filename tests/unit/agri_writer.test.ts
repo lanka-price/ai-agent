@@ -86,7 +86,7 @@ function guide(text = paragraph("Weevil")): ParsedAgriDocument {
     language: "si",
     publishedDate: "2025-06-01",
     sections: [{ heading: "Pest control", text, page: 4 }, { heading: "Harvest", text: paragraph("Harvest"), page: 5 }],
-    images: [{ sourceUrl: "https://slgap.doa.gov.lk/img/weevil.png", bytes: png(), page: 4 }],
+    images: [{ sourceUrl: "https://slgap.doa.gov.lk/img/weevil.png", bytes: png(), page: 4, caption: "රූපය 3. කෙසෙල් ගොබ ගුල්ලා" }],
     quality: "ok",
     warnings: [],
   };
@@ -149,6 +149,7 @@ describe("SupabaseAgriWriter documents", () => {
     const pest = repo.rows.find((row) => row.metadata.page === 4)!;
     expect(pest.metadata.image_urls).toEqual([expect.stringMatching(/\/agri-images\/slgap\/.+\/1\.png\?v=[0-9a-f]{12}$/)]);
     expect(pest.metadata.image_sources).toEqual(["https://slgap.doa.gov.lk/img/weevil.png"]);
+    expect(pest.metadata.image_topics).toEqual(["weevil"]);
     expect(repo.rows.find((row) => row.metadata.page === 5)!.metadata.image_urls).toEqual([]);
 
     const uploads = repo.uploads.length;
@@ -158,6 +159,29 @@ describe("SupabaseAgriWriter documents", () => {
     expect(third.relinked).toBeUndefined();
     expect(repo.uploads).toHaveLength(uploads);
     expect(repo.metadataUpdates).toBe(updates);
+  });
+
+  it("links a picture only to chunks about the pest its caption names", async () => {
+    const repo = new MemoryRepository();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, fakeEmbedder());
+    const aphids = Array.from({ length: 12 }, (_, i) => `කුඩිත්තන් පාලනය පියවර ${i}: පත්‍ර මුල බලා කෘමි නාශකය යොදන්න.`).join(" ");
+    const planting = Array.from({ length: 12 }, (_, i) => `පැළ සිටුවීම පියවර ${i}: වළ හාරා කොම්පෝස්ට් යොදන්න.`).join(" ");
+    const doc: ParsedAgriDocument = {
+      ...guide(),
+      sections: [{ heading: "කුඩිත්තා", text: aphids, page: 4 }, { heading: "සිටුවීම", text: planting, page: 4 }],
+      images: [
+        { sourceUrl: "https://slgap.doa.gov.lk/a.pdf#page=4", bytes: png(), page: 4, caption: "රූපය 20. කෙසෙල් ගොබ ගුල්ලා" },
+        { sourceUrl: "https://slgap.doa.gov.lk/a.pdf#page=4", bytes: png(), page: 4, caption: "රූපය 21. කෙසෙල් කුඩිත්තා ජනපදය" },
+        { sourceUrl: "https://slgap.doa.gov.lk/a.pdf#page=4", bytes: png(), page: 4, caption: "රූපය 22. පටක රෝපිත පැළ" },
+      ],
+    };
+    await writer.writeDocument("slgap", doc, defaults);
+    const aphidRow = repo.rows.find((row) => row.content.includes("කුඩිත්තන්"))!;
+    const plantingRow = repo.rows.find((row) => row.content.includes("පැළ සිටුවීම"))!;
+    expect(aphidRow.metadata.image_urls).toEqual([expect.stringContaining("/2.png")]);
+    expect(aphidRow.metadata.image_topics).toEqual(["aphid"]);
+    expect(plantingRow.metadata.image_urls).toEqual([expect.stringContaining("/3.png")]);
+    expect(plantingRow.metadata.image_topics).toEqual([""]);
   });
 });
 

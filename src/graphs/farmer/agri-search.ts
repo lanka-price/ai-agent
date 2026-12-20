@@ -1,4 +1,5 @@
 import { detectCrop } from "../../ingestion/crops.js";
+import { pestTopics } from "../../ingestion/pest-topics.js";
 import { getAgriEmbedder } from "../../ingestion/embedder.js";
 import { logger } from "../../observability/logger.js";
 import { agriRepository, type AgriMatch, type AgriMatchFilter } from "../../repositories/supabase_agri_repository.js";
@@ -116,11 +117,16 @@ export async function searchAgriCorpus(
     }
   }
 
+  // A picture of another pest misleads more than no picture: when the farmer names a pest or disease,
+  // only pictures tagged with it are shown.
+  const askedTopics = pestTopics(asked);
+  const shows = (meta: AgriMatch["metadata"], index: number) =>
+    !askedTopics.length || (meta.image_topics?.[index] ?? "").split(",").some((topic) => askedTopics.includes(topic));
   let imageBudget = MAX_IMAGES;
   let videoUsed = false;
   const blocks = hits.slice(0, MAX_BLOCKS).map((hit): AgriBlock => {
     const meta = hit.metadata;
-    const pictures = [...(meta.image_urls ?? []), ...(meta.thumbnail_url ? [meta.thumbnail_url] : [])]
+    const pictures = [...(meta.image_urls ?? []).filter((_, index) => shows(meta, index)), ...(meta.thumbnail_url ? [meta.thumbnail_url] : [])]
       .filter((url) => /^https:\/\//i.test(url)).slice(0, imageBudget);
     imageBudget -= pictures.length;
     const video = !videoUsed && meta.video_url ? meta.video_url : undefined;

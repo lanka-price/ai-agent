@@ -8,7 +8,9 @@ import { fmToUnicode, isFmFont, isOtherLegacyFont } from "../../src/ingestion/pa
 import {
   EVENT_MAX_CHARS, parseDmcListing, parseLandslideReport, parseSituationReport, parseWaterLevelReport, parseWeatherBulletin, slTime,
 } from "../../src/ingestion/parsers/disaster.js";
+import { figureCaption, type Run } from "../../src/ingestion/parsers/pdf.js";
 import { isoDurationSeconds, transcriptSections } from "../../src/ingestion/parsers/youtube.js";
+import { CERTIFICATE_TEXT, pestTopics } from "../../src/ingestion/pest-topics.js";
 import { encodeHref, parseHartiListing, parseWpJson } from "../../src/ingestion/sources.js";
 import { docSlug } from "../../src/ingestion/supabaseWriter.js";
 
@@ -233,6 +235,52 @@ describe("source helpers", () => {
     expect(isoDurationSeconds("PT1H")).toBe(3600);
     const sections = transcriptSections("පළිබෝධ පාලනය\nකොළ කන දළඹුවන් අතින් ඉවත් කරන්න. නීම් යොදන්න.\n\nඅස්වැන්න\nපැසුණු කරල් කඩන්න.");
     expect(sections.map((section) => section.heading)).toEqual(["පළිබෝධ පාලනය", "අස්වැන්න"]);
+  });
+});
+
+describe("picture topics", () => {
+  it("names pests and diseases through Sinhala inflections, Tamil and English", () => {
+    expect(pestTopics("කෙසෙල් ගස්වල කුඩිත්තන් පාලනය")).toEqual(["aphid"]);
+    expect(pestTopics("පෙන්ටලෝනියා නිග්‍රොනවෝසා නැමති කෙසෙල් කුඩිත්තාගෙන් වඳ පීදීම පැතිරේ")).toEqual(["aphid", "bunchy_top"]);
+    expect(pestTopics("රූපය 20. කෙසෙල් ගොබ ගුල්ලා")).toEqual(["weevil"]);
+    expect(pestTopics("ත්‍රිප්ස් හානිය")).toEqual(["thrips"]);
+    expect(pestTopics("வாழை அசுவினி கட்டுப்பாடு")).toEqual(["aphid"]);
+    expect(pestTopics("Banana aphids spread bunchy top virus")).toEqual(["aphid", "bunchy_top"]);
+  });
+
+  it("does not read pests into ordinary English words", () => {
+    expect(pestTopics("Mitigation of carrot rotation costs, a trusted scaled map and a submitted report")).toEqual([]);
+  });
+
+  it("recognises certificate pages but not certified seed", () => {
+    expect(CERTIFICATE_TEXT.test("SL-GAP සහතිකකරණය මගින්")).toBe(true);
+    expect(CERTIFICATE_TEXT.test("CERTIFICATE OF SL-GAP")).toBe(true);
+    expect(CERTIFICATE_TEXT.test("සහතික කළ බීජ භාවිතා කරන්න")).toBe(false);
+  });
+});
+
+describe("PDF figure captions", () => {
+  const run = (text: string, top: number, left: number, width = 260): Run => ({ text, top, left, width, height: 18, size: 12, bold: false });
+  const figure = { top: 105, left: 460, width: 203, height: 269 };
+
+  it("takes the numbered caption under the figure, not the body text beside it", () => {
+    const runs = [
+      run("පැනමා රෝගය ගැන දිගු විස්තරයක්", 150, 106),
+      run("රූපය 25. පැනමා රෝගය සහිත පත්‍ර", 380, 429),
+      run("කඩා වැටීම", 404, 532, 63),
+      run("පාලනය", 438, 425, 52),
+    ];
+    expect(figureCaption(figure, runs)).toBe("රූපය 25. පැනමා රෝගය සහිත පත්‍ර කඩා වැටීම පාලනය");
+  });
+
+  it("uses a numbered caption above the figure", () => {
+    const runs = [run("Figure 3. Banana weevil adult", 80, 460), run("unrelated line far below", 600, 460)];
+    expect(figureCaption(figure, runs)).toBe("Figure 3. Banana weevil adult");
+  });
+
+  it("falls back to the text printed beside an uncaptioned figure", () => {
+    const runs = [run("SL-GAP සහතිකකරණය මගින් ගොවිපළ", 200, 150, 290)];
+    expect(figureCaption(figure, runs)).toBe("SL-GAP සහතිකකරණය මගින් ගොවිපළ");
   });
 });
 
