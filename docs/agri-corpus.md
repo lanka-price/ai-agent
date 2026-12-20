@@ -45,7 +45,7 @@ videos, `video_url`, `channel`, `thumbnail_url`. Disaster rows add `event_key`, 
 | `doa` | doa.gov.lk pages for paddy (RRDI pest, disease, weed, fertilizer, variety pages), onion, beans, banana | The 18 `read_crop_guide` crops are not re-crawled. Read via the WordPress REST API; "under construction" stubs are skipped. Crawl-delay 5 s. |
 | `disaster` | DMC situation reports, Met forecasts and advisories, NBRO landslide warnings, irrigation water levels | `alwaysReload`; freshness via `event_key` replacement and `valid_until`. |
 | `harti` | HARTI research reports (Sinhala), policy briefs, research reports since 2023 | First 24 pages per report; older HARTI reports are in the fallback archive. |
-| `textbooks` | Grade 10–11 Agriculture and Food Technology, Sinhala and Tamil (Educational Publications Department) | The server sends about 10 KB/s, so downloads resume with Range requests. |
+| `textbooks` | Grade 10–11 Agriculture and Food Technology, Sinhala and Tamil (Educational Publications Department) | Long transfers stall, so books are fetched as 256 KB Range requests (a 6 MB book takes about 4 minutes). FM-font text; the Grade 10 Sinhala book gives about 465 chunks. |
 | `safe` | DOA–JICA SAFE project: per-crop pest and disease pages (bean, brinjal, cabbage, potato, tomato), pesticide manual, fertilizer booklet, sticky traps, yellow bulbs | Pages come from `?rest_route` (pretty permalinks 404) 20 at a time (the server's PHP limit is 30 s). |
 | `hayleys` | Hayleys Agriculture farmer guides and crop-solution pages | `product_guide`. |
 | `cic` | CIC Holdings crop protection, nutrition and seed pages | `product_guide`. |
