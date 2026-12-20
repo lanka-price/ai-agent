@@ -1,7 +1,7 @@
 /**
- * Pests and diseases a farmer names, keyed by topic, with the word stems that identify each in Sinhala,
- * Tamil and English. A picture is only shown for a question about the same topic, so a stem must not be
- * shared by two topics.
+ * Pests, diseases and other creatures a farmer names, keyed by topic, with the word stems that identify each
+ * in Sinhala, Tamil and English. A picture is only shown for a question about the same topic, and an answer
+ * may only name one a record or the farmer named, so a stem must not be shared by two topics.
  */
 const TOPICS: Record<string, string[]> = {
   aphid: ["කුඩිත්ත", "කූඩිත්ත", "aphid", "அசுவினி", "அசுணி"],
@@ -30,6 +30,14 @@ const TOPICS: Record<string, string[]> = {
   rot: ["කුණුවීම", "කුණු වීම", "කුණු රෝග", "rot", "அழுகல்"],
   rust: ["මලකඩ", "rust", "துரு நோய்"],
   mildew: ["පිටි පුස්", "පිටිපුස්", "mildew", "சாம்பல் நோய்"],
+  // Creatures an answer may mention around a pest. Naming the wrong one misleads a farmer as much as a wrong pest.
+  ant: ["කූඹි", "කුහුඹු", "ant", "எறும்பு"],
+  leech: ["කූඩැල්ල", "කුඩැල්ල", "leech", "அட்டைப்பூச்சி"],
+  wasp: ["බඹර", "wasp", "குளவி"],
+  bee: ["මී මැස්ස", "මීමැස්ස", "honeybee", "bee", "தேனீ"],
+  snail: ["ගොළුබෙල්ල", "ගොලුබෙල්ල", "snail", "slug", "நத்தை"],
+  termite: ["වේයා", "වේයන්", "termite", "கரையான்"],
+  rodent: ["මීයා", "මීයන්", "මීයෝ", "rodent", "எலி"],
 };
 
 const normalise = (text: string) => text.toLowerCase().replace(/[\u200C\u200D]/g, "").replace(/\s+/g, " ");

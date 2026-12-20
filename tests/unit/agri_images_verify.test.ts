@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groundPresentation } from "../../src/graphs/farmer/verify.js";
+import { groundPresentation, pestsIn } from "../../src/graphs/farmer/verify.js";
 import { compactToolContent } from "../../src/graphs/farmer/evidence-scope.js";
 import { FARMER_SYSTEM_PROMPT } from "../../src/graphs/farmer/prompt.js";
 import { presentedReport, type CheckedAnswer } from "../../src/graphs/farmer/presentation.js";
@@ -60,16 +60,39 @@ describe("images from tool results survive the sentence checks", () => {
       sections: [{ title: "පාලනය", kind: "points", lines: ["රෝගී ගස් ඉවත් කරන්න.", "No official guide was found for banana aphids."] }],
       metrics: [], images: [], limitations: ["මේ ගැන නිල සටහනක් මගේ මූලාශ්‍රවල නැත."],
     };
-    const withCorpus = await groundPresentation(answer, [corpusRecord([aphidBlock])], "si");
+    const asked = { mentionedPests: pestsIn("කෙසෙල් කුඩිත්තන් පාලනය කරන්නේ කොහොමද?") };
+    const withCorpus = await groundPresentation(answer, [corpusRecord([aphidBlock])], "si", asked);
     expect(withCorpus.answer.summary.join(" ")).not.toContain("හමු නොවුණි");
     expect(withCorpus.answer.summary.join(" ")).toContain(noTreatment);
     expect(withCorpus.answer.sections[0].lines).toEqual(["රෝගී ගස් ඉවත් කරන්න."]);
     expect(withCorpus.answer.limitations).toEqual([]);
 
     const nothing: ToolExecutionRecord = { id: "r2", name: "search_rag", args: {}, envelope: { status: "NO_DATA", meta: { tool: "search_rag", latencyMs: 1 } } };
-    const withoutCorpus = await groundPresentation(answer, [nothing], "si");
+    const withoutCorpus = await groundPresentation(answer, [nothing], "si", asked);
     expect(withoutCorpus.answer.summary.join(" ")).toContain("හමු නොවුණි");
     expect(withoutCorpus.answer.sections[0].lines).toHaveLength(2);
+  });
+
+  it("removes a sentence naming a pest or creature no record named, such as leeches where the guide says ants", async () => {
+    const antBlock = { ...aphidBlock, id: "agri:70", text: "කුඩිත්තන් සිටින තැන්වල කූඹින් බොහෝ විට දැකිය හැක. Control aphids that spread bunchy top." };
+    const leeches = "කුඩිත්තන් බොහෝ විට බඹරුන් හා කූඩැල්ලන් එන තැන්වල ඉන්නවා.";
+    const ants = "කුඩිත්තන් බොහෝ විට කූඹින් එන තැන්වල ඉන්නවා.";
+    const snails = "ගොළුබෙල්ලන් ද අතින් එකතු කර ඉවත් කරන්න.";
+    const answer: CheckedAnswer = {
+      summary: [`${ants} ${leeches}`],
+      sections: [{
+        title: "හඳුනා ගැනීම", kind: "points",
+        lines: [leeches, ants, "Aphids are often tended by ants.", "Aphids are often tended by leeches.", "அசுவினிகளுடன் எறும்புகள் காணப்படும்.", "அசுவினிகளுடன் அட்டைப்பூச்சிகள் காணப்படும்.", snails],
+      }],
+      metrics: [], images: [], limitations: [],
+    };
+    const grounded = await groundPresentation(answer, [corpusRecord([antBlock])], "si");
+    expect(grounded.answer.summary).toEqual([ants]);
+    expect(grounded.answer.sections[0].lines).toEqual([ants, "Aphids are often tended by ants.", "அசுவினிகளுடன் எறும்புகள் காணப்படும்."]);
+    expect(grounded.limitations).toContain("ලැබුණු වාර්තාවල නැති පළිබෝධකයෙකු හෝ සතෙකු නම් කළ වාක්‍යයක් ඉවත් කළා.");
+
+    const askedAboutSnails = await groundPresentation(answer, [corpusRecord([antBlock])], "si", { mentionedPests: pestsIn("ගොළුබෙල්ලන් ගැනත් කියන්න") });
+    expect(askedAboutSnails.answer.sections[0].lines).toContain(snails);
   });
 
   it("does not show the same picture twice when the model also chose it", () => {

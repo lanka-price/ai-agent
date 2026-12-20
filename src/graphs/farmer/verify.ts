@@ -5,6 +5,7 @@ import { verifyAtomicClaims, type AtomicClaim, type ClaimDecision } from "../../
 import { answerText, imageUrlsIn, type CheckedAnswer } from "./presentation.js";
 import { resetSemanticUsage, sameRecordEntailment, semanticEligible, semanticUsage } from "../../claims/semantic.js";
 import { isPriceFacts, officialPriceSentence, priceClaim, type PriceFacts } from "./price-answer.js";
+import { pestTopics } from "../../ingestion/pest-topics.js";
 
 const DOSE = /\d+(?:\.\d+)?\s*(?:ml|g|kg|l)\s*(?:\/|per)\s*(?:1\s*)?(?:l\b|litre|liter|ha\b|hectare|acre|plant)/i;
 const RAIN = /\d+(?:\.\d+)?\s*mm\b/i;
@@ -25,7 +26,12 @@ export function cropsIn(text: string): string[] {
   return [...new Set((text.match(new RegExp(CROP_WORD, "gi")) ?? []).map((crop) => crop.toLowerCase()))];
 }
 
-type Unsupported = "price" | "dose" | "rain" | "date" | "crop" | "season" | "diagnosis" | "official";
+/** Pests, diseases and other creatures named in a text. One the farmer named may appear in the answer. */
+export function pestsIn(text: string): string[] {
+  return pestTopics(text);
+}
+
+type Unsupported = "price" | "dose" | "rain" | "date" | "crop" | "season" | "diagnosis" | "official" | "pest";
 
 interface FactContext {
   allowedPrices: Set<string>;
@@ -33,6 +39,8 @@ interface FactContext {
   weatherOk: boolean;
   /** Crops the farmer named. Advice about them is not a crop suggestion. */
   mentioned: string[];
+  /** Pests and creatures the farmer named. */
+  mentionedPests: string[];
   /** An official guide entry or an agri corpus block was retrieved for this answer. */
   officialFound: boolean;
 }
@@ -52,12 +60,13 @@ function officialFound(records: ToolExecutionRecord[]): boolean {
   });
 }
 
-function factContext(records: ToolExecutionRecord[], mentioned: string[] = []): FactContext {
+function factContext(records: ToolExecutionRecord[], mentioned: string[] = [], mentionedPests: string[] = []): FactContext {
   return {
     allowedPrices: priceNumbers(records),
     blob: evidenceBlob(records),
     weatherOk: records.some((record) => record.name === "get_weather_data" && record.envelope.status === "OK"),
     mentioned,
+    mentionedPests,
     officialFound: officialFound(records),
   };
 }
@@ -79,7 +88,7 @@ function unsupportedIn(sentence: string, ctx: FactContext): Unsupported[] {
 }
 
 const NOTE_FOR: Record<Unsupported, Parameters<typeof note>[1]> = {
-  price: "price", dose: "dose", rain: "rain", date: "price", crop: "crop", season: "rain", diagnosis: "diagnosis", official: "official",
+  price: "price", dose: "dose", rain: "rain", date: "price", crop: "crop", season: "rain", diagnosis: "diagnosis", official: "official", pest: "pest",
 };
 
 export const NO_RECORD = {
@@ -180,7 +189,7 @@ function latestOfficialPrice(records: ToolExecutionRecord[]): PriceFacts | undef
   return undefined;
 }
 
-function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop" | "relation" | "diagnosis" | "official"): string {
+function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "budget" | "crop" | "relation" | "diagnosis" | "official" | "pest"): string {
   const copy = {
     en: {
       price: "A rupee figure was removed because it was not in the official price record.",
@@ -191,6 +200,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       relation: "A relationship was removed because no single record states it. Separate records were not joined into a new fact.",
       diagnosis: "A sentence that stated a diagnosis as certain was removed. Symptoms alone cannot confirm it.",
       official: "A sentence saying no official source was found was removed, because an official source was retrieved.",
+      pest: "A sentence naming a pest or creature was removed because no retrieved record names it.",
     },
     si: {
       price: "නිල මිල වාර්තාවේ නැති රුපියල් අගයක් ඉවත් කළා.",
@@ -201,6 +211,7 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       relation: "එක් වාර්තාවක නැති සම්බන්ධයක් ඉවත් කළා. වෙන වෙනම වාර්තා එකට ගලපන්නේ නැහැ.",
       diagnosis: "රෝගය නිශ්චිතව ඇතැයි කී වාක්‍යයක් ඉවත් කළා. ලක්ෂණ පමණක් රෝගය තහවුරු කරන්නේ නැහැ.",
       official: "නිල මූලාශ්‍රයක් ලැබී තිබියදී නිල මූලාශ්‍රයක් හමු නොවූ බව කී වාක්‍යයක් ඉවත් කළා.",
+      pest: "ලැබුණු වාර්තාවල නැති පළිබෝධකයෙකු හෝ සතෙකු නම් කළ වාක්‍යයක් ඉවත් කළා.",
     },
     ta: {
       price: "அதிகாரப்பூர்வ பதிவில் இல்லாத ரூபாய் தொகை நீக்கப்பட்டது.",
@@ -211,12 +222,13 @@ function note(language: "en" | "si" | "ta", kind: "price" | "dose" | "rain" | "b
       relation: "ஒரு பதிவில் இல்லாத தொடர்பு நீக்கப்பட்டது. தனி பதிவுகள் இணைக்கப்படவில்லை.",
       diagnosis: "நோய் உறுதியாக உள்ளது என்று கூறிய வாக்கியம் நீக்கப்பட்டது. அறிகுறிகள் மட்டும் நோயை உறுதிப்படுத்தாது.",
       official: "அதிகாரப்பூர்வ ஆதாரம் கிடைத்திருந்தும், அது கிடைக்கவில்லை என்று கூறிய வாக்கியம் நீக்கப்பட்டது.",
+      pest: "பெற்ற பதிவுகளில் இல்லாத பூச்சி அல்லது உயிரினத்தைக் குறிப்பிட்ட வாக்கியம் நீக்கப்பட்டது.",
     },
   } as const;
   return copy[language][kind];
 }
 
-const REMOVAL_KINDS = ["price", "dose", "rain", "crop", "relation", "diagnosis", "official"] as const;
+const REMOVAL_KINDS = ["price", "dose", "rain", "crop", "relation", "diagnosis", "official", "pest"] as const;
 const REMOVAL_NOTES = new Set((["en", "si", "ta"] as const).flatMap((language) => REMOVAL_KINDS.map((kind) => note(language, kind))));
 
 /** A check's own note that it removed something. A presented answer shows one line for all of them. */
@@ -295,9 +307,9 @@ export async function groundAnswer(
   draft: string,
   records: ToolExecutionRecord[],
   language: "en" | "si" | "ta",
-  options: { mentionedCrops?: string[] } = {}
+  options: { mentionedCrops?: string[]; mentionedPests?: string[] } = {}
 ): Promise<Grounding> {
-  const ctx = factContext(records, options.mentionedCrops);
+  const ctx = factContext(records, options.mentionedCrops, options.mentionedPests);
   const units = unitsFromRecords(records);
   const weatherOk = ctx.weatherOk;
   const limitations: string[] = [];
@@ -350,12 +362,13 @@ export async function groundAnswer(
  * The checks every line of advice gets: a measured value no tool returned, a product no source named, a
  * diagnosis stated as certain. Advice, a restatement of the farmer's situation and a hedged diagnosis pass.
  */
-export function adviceChecker(records: ToolExecutionRecord[], mentioned: string[] = []): (sentence: string) => Unsupported[] {
-  return adviceProblemsIn(factContext(records, mentioned));
+export function adviceChecker(records: ToolExecutionRecord[], mentioned: string[] = [], mentionedPests: string[] = []): (sentence: string) => Unsupported[] {
+  return adviceProblemsIn(factContext(records, mentioned, mentionedPests));
 }
 
 function adviceProblemsIn(ctx: FactContext): (sentence: string) => Unsupported[] {
   const blob = ctx.blob.toLowerCase();
+  const namedByRecords = new Set([...pestTopics(ctx.blob), ...ctx.mentionedPests]);
   return (sentence) => {
     const problems = unsupportedIn(sentence, ctx);
     if (DIAGNOSIS_AS_FACT.test(sentence) && DISEASE_WORD.test(sentence)) problems.push("diagnosis");
@@ -366,6 +379,8 @@ function adviceProblemsIn(ctx: FactContext): (sentence: string) => Unsupported[]
         break;
       }
     }
+    // A pest or creature only a model's memory supplied can be the wrong one, like leeches for ants.
+    if (pestTopics(sentence).some((topic) => !namedByRecords.has(topic))) problems.push("pest");
     return problems;
   };
 }
@@ -428,10 +443,10 @@ export async function groundPresentation(
   answer: CheckedAnswer,
   records: ToolExecutionRecord[],
   language: "en" | "si" | "ta",
-  options: { mentionedCrops?: string[] } = {}
+  options: { mentionedCrops?: string[]; mentionedPests?: string[] } = {}
 ): Promise<{ answer: CheckedAnswer; limitations: string[]; claims: Claim[]; evidence: Grounding["evidence"]; semantic: Grounding["semantic"] }> {
   const limitations: string[] = [];
-  const ctx = factContext(records, options.mentionedCrops);
+  const ctx = factContext(records, options.mentionedCrops, options.mentionedPests);
   const adviceProblem = adviceProblemsIn(ctx);
 
   // The direct answer gets every check a step gets; a sentence that puts something on a source must also match it.
@@ -503,11 +518,11 @@ export async function groundResearchText(
   draft: string,
   records: ToolExecutionRecord[],
   language: "en" | "si" | "ta",
-  options: { mentionedCrops?: string[] } = {}
+  options: { mentionedCrops?: string[]; mentionedPests?: string[] } = {}
 ): Promise<Grounding> {
   const blocks = plainBlocks(draft);
   const limitations: string[] = [];
-  const adviceProblem = adviceChecker(records, options.mentionedCrops);
+  const adviceProblem = adviceChecker(records, options.mentionedCrops, options.mentionedPests);
   const lists = blocks.map((block) => {
     if (block.kind !== "list") return undefined;
     const lines = block.lines.flatMap((line) => {
