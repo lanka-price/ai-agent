@@ -775,7 +775,9 @@ describe("photo check in the research agent", () => {
       // A restatement of what the photo check saw is supported by the photo record and stays.
       expect(output.response.content).toContain("Your photo shows a dark brown elongated lesion on the main stem.");
       expect(output.response.content).toContain("1. Remove the affected leaves.\n2. Keep the field drained.");
-      expect(output.response.limitations).toEqual(["The cause is not confirmed by a test."]);
+      // No record names early blight, so the model's guess at the disease is left out.
+      expect(output.response.content).not.toContain("Early blight");
+      expect(output.response.limitations).toEqual(["The cause is not confirmed by a test.", "One statement was left out because no source supported it."]);
       // A tile stays short enough for a phone.
       // A tile the model wrote too long for a phone is cut, and the answer is still used.
       expect(output.response.report?.[0]).toMatchObject({ type: "metric", value: expect.stringMatching(/^x{47}…$/) });

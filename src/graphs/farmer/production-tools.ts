@@ -14,6 +14,7 @@ import { guideCrop, guideResult, readCropGuide } from "./official-guides.js";
 import { researchPriceDrivers } from "./price-drivers.js";
 import { ShortLivedCache } from "../../services/research-cache.js";
 import { researchCropProblem } from "./crop-research.js";
+import { searchAgriCorpus } from "./agri-search.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
 import { resolvePlace } from "./locations.js";
@@ -46,6 +47,14 @@ function readArchiveCache(key: string): ToolEnvelope | undefined {
     return undefined;
   }
   return { ...row.envelope, meta: { ...row.envelope.meta, cacheHit: true } };
+}
+
+function rememberArchive(key: string, envelope: ToolEnvelope): void {
+  if (archiveCache.size >= 500) {
+    const oldest = archiveCache.keys().next().value;
+    if (oldest !== undefined) archiveCache.delete(oldest);
+  }
+  archiveCache.set(key, { at: Date.now(), envelope });
 }
 
 function fail(tool: string, error: unknown): ToolEnvelope {
@@ -461,6 +470,21 @@ export const productionTools: FarmerTools = {
           const cacheKey = JSON.stringify([name, query, ctx.language, need]);
           const cached = readArchiveCache(cacheKey);
           if (cached) return cached;
+          let corpusMiss: string | undefined;
+          if (name === "search_rag") {
+            const corpus = await searchAgriCorpus(query, need, ctx.judgeEvidence);
+            if (corpus.kind === "hit") {
+              const envelope: ToolEnvelope = {
+                status: "OK",
+                data: { note: "Matching evidence only. These blocks are not a crop recommendation.", blocks: corpus.blocks },
+                evidenceRefs: corpus.blocks.map((block) => block.id),
+                meta: { tool: name, latencyMs: 0 },
+              };
+              rememberArchive(cacheKey, envelope);
+              return envelope;
+            }
+            corpusMiss = corpus.reason;
+          }
           const hits = keepOfficial(await rag.search({ query, topK: 8 }));
           const kept = await selectEvidence(hits.map((hit) => ({
             id: hit.evidenceId,
@@ -469,7 +493,13 @@ export const productionTools: FarmerTools = {
             source: hit.sourceOrganization,
             url: hit.url,
           })), need, ctx.judgeEvidence);
-          if (!kept.length) return { status: "NO_DATA", warnings: ["No archived page matched this place and question."], meta: { tool: name, latencyMs: 0 } };
+          if (!kept.length) {
+            return {
+              status: "NO_DATA",
+              warnings: ["No archived page matched this place and question."],
+              meta: { tool: name, latencyMs: 0, ...(corpusMiss ? { corpusMiss } : {}) },
+            };
+          }
           const envelope: ToolEnvelope = {
             status: "OK",
             data: {
@@ -484,13 +514,9 @@ export const productionTools: FarmerTools = {
               })),
             },
             evidenceRefs: kept.map((hit) => hit.id),
-            meta: { tool: name, latencyMs: 0 },
+            meta: { tool: name, latencyMs: 0, ...(corpusMiss ? { corpusMiss } : {}) },
           };
-          if (archiveCache.size >= 500) {
-            const oldest = archiveCache.keys().next().value;
-            if (oldest !== undefined) archiveCache.delete(oldest);
-          }
-          archiveCache.set(cacheKey, { at: Date.now(), envelope });
+          rememberArchive(cacheKey, envelope);
           return envelope;
         }
         case "discover_sources": {

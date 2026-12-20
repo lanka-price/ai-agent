@@ -66,6 +66,12 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
           source: typeof block.source === "string" ? block.source : typeof block.title === "string" ? block.title : record.name,
           url: typeof block.url === "string" ? block.url : undefined,
         });
+        const pictures = Array.isArray(block.image_urls) ? block.image_urls : [];
+        for (const url of pictures) {
+          if (typeof url === "string" && /^https:\/\//i.test(url)) {
+            blocks.push({ type: "image", url, source: typeof block.source === "string" ? block.source : undefined });
+          }
+        }
       }
     }
     const pages = Array.isArray(data.pages) ? data.pages : [];
@@ -92,12 +98,13 @@ export function reportFromRecords(records: ToolExecutionRecord[], limitations: s
   for (const line of limitations) blocks.push({ type: "warning", text: line });
   const seen = new Set<string>();
   const unique = blocks.filter((block) => {
-    const key = "text" in block ? block.text : "summary" in block ? block.summary : "value" in block ? block.value : block.type;
+    const key = block.type === "image" ? block.url : "text" in block ? block.text : "summary" in block ? block.summary : "value" in block ? block.value : block.type;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
   const evidence = unique.filter((block) => block.type === "evidence").slice(0, 3);
-  const rest = unique.filter((block) => block.type !== "evidence");
+  let pictures = 0;
+  const rest = unique.filter((block) => block.type !== "evidence" && (block.type !== "image" || ++pictures <= 3));
   return [...rest.filter((block) => block.type === "metric"), ...evidence, ...rest.filter((block) => block.type === "warning" || block.type === "image" || block.type === "table")].slice(0, 8);
 }

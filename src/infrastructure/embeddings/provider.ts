@@ -32,6 +32,8 @@ export class LangChainEmbeddingProvider implements EmbeddingProvider {
     if (this.providerId === "google") {
       if (!config.geminiApiKey) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: GEMINI_API_KEY is missing.");
       this.googleClient = new GoogleGenAI({ apiKey: config.geminiApiKey });
+    } else if (this.providerId === "cohere") {
+      throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: the document_chunks archive is embedded with Gemini or OpenAI, not Cohere.");
     } else {
       if (!config.openaiApiKey) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: OPENAI_API_KEY is missing.");
       this.openaiClient = new OpenAIEmbeddings({ apiKey: config.openaiApiKey, model: this.modelId, dimensions: this.dimensions });

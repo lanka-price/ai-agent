@@ -83,7 +83,7 @@ export function imageUrlsIn(value: unknown, out: Set<string> = new Set(), inPict
     value.forEach((item) => imageUrlsIn(item, out, inPictureList));
   } else if (value && typeof value === "object") {
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (/^(?:images|photos)$/i.test(key)) imageUrlsIn(child, out, true);
+      if (/^(?:images|photos|image_urls)$/i.test(key)) imageUrlsIn(child, out, true);
       else if (typeof child === "string") {
         if (/^(?:url|src|image|imageurl)$/i.test(key) && /^https?:\/\//i.test(child) && IMAGE_FILE.test(child)) out.add(child);
       } else if (child && typeof child === "object") {
@@ -186,7 +186,7 @@ export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRec
   const images = [
     ...answer.images.map((image) => ({ type: "image" as const, url: image.url, caption: image.caption, source: sourceFor(image.url) })),
     ...others.filter((block) => block.type === "image"),
-  ].slice(0, 3);
+  ].filter((image, index, all) => all.findIndex((other) => other.url === image.url) === index).slice(0, 3);
   return [
     ...answer.metrics.map((metric) => ({ type: "metric" as const, label: metric.label, value: metric.value })),
     ...others.filter((block) => block.type === "table").slice(0, 1),

@@ -23,7 +23,7 @@ import {
   answersPendingQuestion, isShortMessage, keepCase, noteAnswer, noteFarmer, noteFindings, noteQuestion, openCase, recallCase,
   MAX_CASE_QUESTIONS, type CaseFinding, type ResearchCase,
 } from "./research-case.js";
-import { budgetLimitation, cropsIn, groundAnswer, groundPresentation, groundResearchText, isRemovalNote, unwrittenAnswer } from "./verify.js";
+import { budgetLimitation, cropsIn, groundAnswer, groundPresentation, groundResearchText, isRemovalNote, pestsIn, unwrittenAnswer } from "./verify.js";
 import { logger } from "../../observability/logger.js";
 import {
   CAPABILITY_GROUPS,
@@ -273,7 +273,9 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
   const priorCase = recallCase(input.sessionId);
   const research: ResearchCase | undefined =
     priorCase && (answersPendingQuestion(priorCase, input.message) || isShortMessage(input.message)) ? priorCase : undefined;
-  const mentionedCrops = cropsIn([input.message, ...(research?.turns.filter((turn) => turn.who === "farmer") ?? []).map((turn) => turn.text)].join(" "));
+  const farmerWords = [input.message, ...(research?.turns.filter((turn) => turn.who === "farmer") ?? []).map((turn) => turn.text)].join(" ");
+  const mentionedCrops = cropsIn(farmerWords);
+  const mentionedPests = pestsIn(farmerWords);
   const researchGroups = (understanding: FarmerInput["understanding"]): CapabilityGroup[] =>
     [...new Set<CapabilityGroup>([...(understanding ? groupsForUnderstanding(understanding) : []), "RESEARCH", "CROP", "DOCUMENT", "IMAGE", "WEATHER"])];
 
@@ -660,7 +662,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       const running = [...bag.tasks, { id: "verify", type: "verify_claims", goal, status: "running" as const }];
       emitProgress(input.runId, running, "verification.started", {});
       if (bag.presented) {
-        const grounded = await groundPresentation(bag.presented, bag.executed, language, { mentionedCrops });
+        const grounded = await groundPresentation(bag.presented, bag.executed, language, { mentionedCrops, mentionedPests });
         bag.presented = grounded.answer;
         bag.text = answerText(grounded.answer);
         bag.semantic = grounded.semantic;
@@ -669,7 +671,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         bag.limitations = [...new Set([...bag.limitations, ...grounded.limitations])];
       } else if (bag.executed.length && !priceReason && !priceTask) {
         // Advice the model wrote as text after researching. It is checked like a presented answer.
-        const grounded = await groundResearchText(bag.text, bag.executed, language, { mentionedCrops });
+        const grounded = await groundResearchText(bag.text, bag.executed, language, { mentionedCrops, mentionedPests });
         bag.semantic = grounded.semantic;
         bag.text = grounded.text;
         bag.claims = grounded.claims;

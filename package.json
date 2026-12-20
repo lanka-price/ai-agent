@@ -15,6 +15,8 @@
     "test:live-model": "tsx tests/model-integration/live_smoke.ts",
     "test:live-model-crop": "tsx tests/model-integration/crop-live.ts",
     "ingest:once": "tsx scripts/ingest-once.ts",
+    "ingest": "tsx src/ingestion/cli.ts",
+    "ingest:prod": "node dist/ingestion/cli.js",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate",
     "prisma:migrate": "node -e \"throw new Error('Production migrations are disabled. Use a reviewed additive SQL migration.')\""
