@@ -6,12 +6,12 @@ the price lane, the LangGraph flow, `verify.ts` or `prompt.ts`.
 
 ## Storage
 
-Migration: `docs/sql/70_agri_documents.sql` (applied to `lanka-price`).
+Migrations: `docs/sql/70_agri_documents.sql`, then `docs/sql/71_agri_match_lexical.sql` (both applied to `lanka-price`).
 
 | Object | Purpose |
 |--------|---------|
 | `agri_documents` | `content`, `metadata` (jsonb), `embedding vector(768)` with an HNSW cosine index, generated `fts` (`simple` config), `content_hash = md5(content)` and `source_url`. Unique on `(content_hash, source_url)`, so a rerun cannot duplicate a chunk. |
-| `match_documents(query_embedding, query_text, match_count, filter)` | Score = 0.7 × cosine similarity + 0.3 × `ts_rank`. Filter keys: `crop`, `district`, `doc_type`, `language`, `published_after`. Service role only. |
+| `match_documents(query_embedding, query_text, match_count, filter)` | Score = 0.7 × cosine similarity + 0.3 × lexical coverage. Lexical coverage (71) is the share of the query's IDF weight a chunk contains, in [0, 1]: any query word can match, words of 5+ characters match as prefixes so Sinhala inflections meet their stem (කුඩිත්තන් → කුඩිත්තා), and question words (කොහොමද, how, எப்படி…) and words in over half the corpus are ignored. `search_rag` asks for 24 rows when a crop is named and keeps 8 after the crop gate. Filter keys: `crop`, `district`, `doc_type`, `language`, `published_after`. Service role only. |
 | `ingestion_state` | Last run, last success and stats per source. The CLI uses `last_success_at − 3 days` as the default `--since`. |
 | Storage bucket `agri-images` (public) | Images at `{source}/{doc-slug}/{n}.{ext}`. Images under 20 KB, under 150×120, extreme aspect ratios, tracking pixels and images repeated on 3+ PDF pages are skipped. Up to 40 per document; for a PDF, pictures on pages about pests and diseases are kept first. Chunk metadata carries `image_version` (a fingerprint of the image set) and URLs end in `?v=<version>`; when the set changes, a refresh re-uploads the pictures and re-links unchanged chunks in place without re-embedding them. |
 

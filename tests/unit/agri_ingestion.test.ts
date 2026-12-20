@@ -251,4 +251,16 @@ describe("agri_documents migration safety", () => {
     expect(sql).toMatch(/using hnsw \(embedding extensions\.vector_cosine_ops\)/);
     expect(sql).toMatch(/0\.7 \* s\.similarity \+ 0\.3 \* s\.lexical_rank/);
   });
+
+  it("71 keeps the RPC's contract while matching any word with a rank in [0, 1]", () => {
+    const lexical = readFileSync(new URL("../../docs/sql/71_agri_match_lexical.sql", import.meta.url), "utf8");
+    expect(lexical).toMatch(/\bbegin\s*;[\s\S]*\bcommit\s*;/i);
+    expect(lexical).not.toMatch(/\bprice\b/i);
+    expect(lexical.replace(/--.*$/gm, "")).not.toMatch(/plainto_tsquery|ts_rank/);
+    expect(lexical).toContain("returns table (\n  id bigint,\n  content text,\n  metadata jsonb,\n  similarity double precision,\n  lexical_rank double precision,\n  score double precision\n)");
+    expect(lexical).toMatch(/string_agg\('\(' \|\| w\.tsq::text \|\| '\)', ' \| '\)/);
+    expect(lexical).toMatch(/\/ l\.total/);
+    expect(lexical).toMatch(/0\.7 \* s\.similarity \+ 0\.3 \* s\.lexical_rank/);
+    expect(lexical).toMatch(/revoke execute on function public\.match_documents[^;]*from public, anon, authenticated/);
+  });
 });

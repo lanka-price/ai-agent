@@ -69,9 +69,11 @@ export async function searchAgriCorpus(
 ): Promise<AgriSearchOutcome> {
   const asked = `${query} ${need?.originalMessage ?? ""}`;
   if (PRICE.test(asked)) return { kind: "fallback", reason: "PRICE_QUESTION" };
+  const crop = detectCrop(need?.crop, query);
   let hits: AgriMatch[];
   try {
-    hits = await deps.match(await deps.embedQuery(query), query, 8);
+    // Other crops' chunks can share the farmer's words; a wider pool leaves room after the crop gate.
+    hits = await deps.match(await deps.embedQuery(query), query, crop ? 24 : 8);
   } catch (error) {
     logger.warn({ error: error instanceof Error ? error.message.slice(0, 200) : String(error) }, "Agri corpus search unavailable");
     return { kind: "fallback", reason: "UNAVAILABLE" };
@@ -80,8 +82,7 @@ export async function searchAgriCorpus(
   hits = hits.filter((hit) => hit.score >= AGRI_MIN_SCORE);
   if (!hits.length) return { kind: "fallback", reason: "LOW_SCORE", topScore };
 
-  const crop = detectCrop(need?.crop, query);
-  if (crop) hits = hits.filter((hit) => !hit.metadata.crop || hit.metadata.crop === crop);
+  if (crop) hits = hits.filter((hit) => !hit.metadata.crop || hit.metadata.crop === crop).slice(0, 8);
   if (need?.district) hits = hits.filter((hit) => !hit.metadata.district || sameDistrict(hit.metadata.district, need.district!));
   if (!hits.length) return { kind: "fallback", reason: "NO_MATCH_FOR_CROP", topScore };
 

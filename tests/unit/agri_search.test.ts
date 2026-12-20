@@ -63,6 +63,21 @@ describe("searchAgriCorpus", () => {
     expect(outcome).toMatchObject({ kind: "fallback", reason: "NO_MATCH_FOR_CROP" });
   });
 
+  it("draws a wider pool when a crop is named so other crops' word matches cannot crowd it out", async () => {
+    const pool = [
+      ...Array.from({ length: 10 }, (_, i) => hit(100 + i, 0.7, { crop: "beans" })),
+      hit(1, 0.6, {}),
+    ];
+    const match = vi.fn(async (_e: number[], _q: string, count: number) => pool.slice(0, count));
+    const outcome = await realSearch("කෙසෙල් කුඩිත්තන්", need("banana"), undefined, { embedQuery: async () => [1], match });
+    expect(match.mock.calls[0][2]).toBe(24);
+    expect(outcome).toMatchObject({ kind: "hit" });
+    if (outcome.kind === "hit") expect(outcome.blocks.map((block) => block.id)).toEqual(["agri:1"]);
+
+    await realSearch("how to store grain", undefined, undefined, { embedQuery: async () => [1], match });
+    expect(match.mock.calls[1][2]).toBe(8);
+  });
+
   it("leaves price questions to the price lane", async () => {
     const match = vi.fn();
     const outcome = await realSearch("කෙසෙල් මිල කීයද", undefined, undefined, { embedQuery: async () => [1], match });
