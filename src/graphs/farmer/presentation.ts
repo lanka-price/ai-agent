@@ -186,7 +186,7 @@ export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRec
   const images = [
     ...answer.images.map((image) => ({ type: "image" as const, url: image.url, caption: image.caption, source: sourceFor(image.url) })),
     ...others.filter((block) => block.type === "image"),
-  ].slice(0, 3);
+  ].filter((image, index, all) => all.findIndex((other) => other.url === image.url) === index).slice(0, 3);
   return [
     ...answer.metrics.map((metric) => ({ type: "metric" as const, label: metric.label, value: metric.value })),
     ...others.filter((block) => block.type === "table").slice(0, 1),
