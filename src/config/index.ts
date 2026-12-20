@@ -31,6 +31,7 @@ const configSchema = z.object({
   // agri_documents (search_rag corpus). Falls back to GEMINI_API_KEY for the Gemini adapter.
   embeddingApiKey: z.string().optional(),
   agriIngestEmbeddingApiKey: z.string().optional(),
+  agriQueryEmbeddingApiKey: z.string().optional(),
   agriEmbeddingModel: z.string().optional(),
   agriImageBucket: z.string().min(3).default("agri-images"),
   youtubeApiKey: z.string().optional(),
@@ -116,6 +117,7 @@ const parsed = configSchema.safeParse({
   embeddingProvider: process.env.EMBEDDING_PROVIDER,
   embeddingModel: process.env.EMBEDDING_MODEL,
   agriIngestEmbeddingApiKey: process.env.AGRI_INGEST_EMBEDDING_API_KEY || undefined,
+  agriQueryEmbeddingApiKey: process.env.AGRI_QUERY_EMBEDDING_API_KEY || undefined,
   embeddingApiKey: process.env.EMBEDDING_API_KEY || undefined,
   agriEmbeddingModel: process.env.AGRI_EMBEDDING_MODEL || undefined,
   agriImageBucket: process.env.AGRI_IMAGE_BUCKET,

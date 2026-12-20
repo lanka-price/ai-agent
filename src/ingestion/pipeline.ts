@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PoliteCrawler } from "./crawler.js";
 import { detectCrop } from "./crops.js";
-import type { Embedder } from "./embedder.js";
+import type { Embedder, EmbeddingUsage } from "./embedder.js";
 import { parseHtml } from "./parsers/html.js";
 import { detectLanguage, parsePdf } from "./parsers/pdf.js";
 import { SupabaseAgriWriter, type WriteStats } from "./supabaseWriter.js";
@@ -64,6 +64,8 @@ export interface SourceRunResult {
   errors: string[];
   /** Set when the run stopped before the last document, for example on a daily embedding quota. */
   stopped?: string;
+  /** Embedding requests and texts this source used, for tracking the provider's daily quota. */
+  embedding?: EmbeddingUsage;
 }
 
 const emptyStats = (): WriteStats => ({ chunks: 0, inserted: 0, unchanged: 0, deleted: 0, images: 0 });
@@ -119,6 +121,7 @@ export async function runSource(
     },
   });
   const result: SourceRunResult = { source: source.key, discovered: 0, processed: 0, skipped: 0, failed: 0, totals: emptyStats(), errors: [] };
+  const usageBefore = { ...(embedder.usage ?? { requests: 0, texts: 0, tokens: 0 }) };
   let documents = await source.discover(ctx);
   if (ctx.onlyUrl) documents = documents.filter((item) => item.url === ctx.onlyUrl);
   result.discovered = documents.length;
@@ -172,6 +175,14 @@ export async function runSource(
     if (result.stopped) break;
   }
 
+  if (embedder.usage) {
+    result.embedding = {
+      requests: embedder.usage.requests - usageBefore.requests,
+      texts: embedder.usage.texts - usageBefore.texts,
+      tokens: embedder.usage.tokens - usageBefore.tokens,
+    };
+    ctx.log(`${source.key}: embedded ${result.embedding.texts} texts in ${result.embedding.requests} requests (~${result.embedding.tokens} tokens)`);
+  }
   if (!ctx.dryRun) {
     await repository.saveState({
       source: source.key,

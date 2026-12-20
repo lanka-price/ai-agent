@@ -234,4 +234,28 @@ describe("daily embedding quota", () => {
     expect(embedder.embedDocuments).toHaveBeenCalledOnce();
     expect(repo.states).toHaveLength(1);
   });
+
+  it("records the embedding requests and texts each source used, in the result and the saved state", async () => {
+    const repo = new MemoryRepository();
+    const base = fakeEmbedder();
+    const usage = { requests: 4, texts: 50, tokens: 900 };
+    const embedder: Embedder = {
+      ...base, usage,
+      async embedDocuments(texts: string[]) {
+        usage.requests += 1;
+        usage.texts += texts.length;
+        usage.tokens += texts.length * 10;
+        return base.embedDocuments(texts);
+      },
+    };
+    const source: SourceDefinition = {
+      key: "test", label: "test", cadence: "weekly",
+      discover: async () => [{ url: "https://example.org/1", title: "Doc 1", format: "custom" as const, docType: "guide" as const, sourceName: "Test",
+        load: async () => ({ ...guide(), url: "https://example.org/1", images: [] }) }],
+    };
+    const result = await runSource(source, { crawler: new PoliteCrawler(), refresh: true, ocr: false, images: false, dryRun: false, log: () => undefined }, repo as unknown as SupabaseAgriRepository, embedder);
+    expect(result.embedding).toEqual({ requests: usage.requests - 4, texts: usage.texts - 50, tokens: usage.tokens - 900 });
+    expect(result.embedding!.texts).toBe(result.totals.inserted);
+    expect((repo.states[0] as { lastStats: { embedding: unknown } }).lastStats.embedding).toEqual(result.embedding);
+  });
 });

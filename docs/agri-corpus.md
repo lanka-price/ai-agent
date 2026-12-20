@@ -62,7 +62,7 @@ videos, `video_url`, `channel`, `thumbnail_url`. Disaster rows add `event_key`, 
 - **Grade 12–13 agriculture** is not on edupub.gov.lk; nie.lk and **CropLife Sri Lanka** block AI crawlers in robots.txt (`ai-train=no`, named AI bots disallowed), so both are left out. croplifesrilanka.com was also down (HTTP 522) when checked.
 - **JICA** is covered through the SAFE project site; openjicareport.jica.go.jp is not crawled.
 - **YouTube** search needs `YOUTUBE_API_KEY` (YouTube Data API v3 enabled). The Gemini key cannot call that API, and youtube.com robots.txt disallows scraping search results and caption tracks.
-- **Free-tier Gemini embeddings**: 1,000 requests per day per project, counted per text. A full crawl is about 5,000 chunks, so on a free key it completes over several daily runs (each run stops at the quota and the next resumes). Use `AGRI_INGEST_EMBEDDING_API_KEY` from another project, or a billed key, so ingestion does not use up live query embeddings.
+- **Free-tier Gemini embeddings**: 1,000 requests per day per project, counted per text. A full crawl is about 5,000 chunks, so on a free key it completes over several daily runs (each run stops at the quota and the next resumes). Give ingestion and live queries keys from different Google projects: `AGRI_INGEST_EMBEDDING_API_KEY` for the CLI, `AGRI_QUERY_EMBEDDING_API_KEY` for `search_rag` (both fall back to `EMBEDDING_API_KEY`, then `GEMINI_API_KEY`). Each run logs `embedded N texts in M requests` per source and an `[embedding usage]` total, and stores the per-source numbers in `ingestion_state.last_stats.embedding`.
 
 ## Running
 

@@ -70,6 +70,8 @@ function expand(keys: string[]): string[] {
 export async function runIngestion(args: CliArgs, log: (message: string) => void = console.log): Promise<SourceRunResult[]> {
   const repository = new SupabaseAgriRepository();
   const embedder = createEmbedder({ apiKey: config.agriIngestEmbeddingApiKey });
+  const keyName = config.agriIngestEmbeddingApiKey ? "AGRI_INGEST_EMBEDDING_API_KEY" : config.embeddingApiKey ? "EMBEDDING_API_KEY" : "GEMINI_API_KEY (shared with live queries)";
+  if (!args.dryRun) log(`embeddings: ${embedder.provider} ${embedder.model} using ${keyName}`);
   const crawler = new PoliteCrawler();
   const results: SourceRunResult[] = [];
   for (const key of expand(args.sources)) {
@@ -114,6 +116,12 @@ async function main(): Promise<void> {
     const t = result.totals;
     console.log(`[${result.source}] discovered ${result.discovered}, processed ${result.processed}, skipped ${result.skipped}, failed ${result.failed}; chunks ${t.chunks}, inserted ${t.inserted}, unchanged ${t.unchanged}, deleted ${t.deleted}, images ${t.images}`);
   }
+  const used = results.reduce((sum, result) => ({
+    requests: sum.requests + (result.embedding?.requests ?? 0),
+    texts: sum.texts + (result.embedding?.texts ?? 0),
+    tokens: sum.tokens + (result.embedding?.tokens ?? 0),
+  }), { requests: 0, texts: 0, tokens: 0 });
+  console.log(`[embedding usage] ${new Date().toISOString()} texts ${used.texts}, requests ${used.requests}, ~tokens ${used.tokens}`);
   const failedEverything = results.some((result) => result.failed > 0 && result.processed === 0);
   process.exit(failedEverything ? 1 : 0);
 }

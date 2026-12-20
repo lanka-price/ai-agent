@@ -4,10 +4,18 @@ import { config } from "../config/index.js";
 /** agri_documents.embedding is vector(768); every provider must return exactly this. */
 export const AGRI_EMBEDDING_DIMENSIONS = 768;
 
+/** Free-tier Gemini quotas count every embedded text and every request attempt, so both are tracked. */
+export interface EmbeddingUsage {
+  requests: number;
+  texts: number;
+  tokens: number;
+}
+
 export interface Embedder {
   readonly provider: string;
   readonly model: string;
   readonly dimensions: number;
+  readonly usage?: EmbeddingUsage;
   embedDocuments(texts: string[]): Promise<number[][]>;
   embedQuery(text: string): Promise<number[]>;
 }
@@ -89,6 +97,7 @@ export class TokenBudget {
 export class GeminiEmbedder implements Embedder {
   public readonly provider = "gemini";
   public readonly dimensions = AGRI_EMBEDDING_DIMENSIONS;
+  public readonly usage: EmbeddingUsage = { requests: 0, texts: 0, tokens: 0 };
   private readonly client: GoogleGenAI;
   private readonly budget: TokenBudget;
 
@@ -113,13 +122,18 @@ export class GeminiEmbedder implements Embedder {
 
   private async embed(texts: string[], taskType: string): Promise<number[][]> {
     if (!texts.length) return [];
-    const response = await withRetry(() => this.client.models.embedContent({
-      model: this.model,
-      contents: texts,
-      config: { taskType, outputDimensionality: this.dimensions },
-    }));
-    const vectors = (response.embeddings ?? []).map((embedding) => unit(embedding.values ?? []));
-    return checked(vectors, texts.length, this.dimensions, this.provider);
+    const response = await withRetry(() => {
+      this.usage.requests += 1;
+      return this.client.models.embedContent({
+        model: this.model,
+        contents: texts,
+        config: { taskType, outputDimensionality: this.dimensions },
+      });
+    });
+    const vectors = checked((response.embeddings ?? []).map((embedding) => unit(embedding.values ?? [])), texts.length, this.dimensions, this.provider);
+    this.usage.texts += texts.length;
+    this.usage.tokens += texts.reduce((sum, text) => sum + estimateTokens(text), 0);
+    return vectors;
   }
 }
 
@@ -127,6 +141,7 @@ export class GeminiEmbedder implements Embedder {
 export class CohereEmbedder implements Embedder {
   public readonly provider = "cohere";
   public readonly dimensions = AGRI_EMBEDDING_DIMENSIONS;
+  public readonly usage: EmbeddingUsage = { requests: 0, texts: 0, tokens: 0 };
 
   constructor(private readonly apiKey: string, public readonly model = "embed-multilingual-v3.0", private readonly batchSize = 96) {}
 
@@ -145,6 +160,7 @@ export class CohereEmbedder implements Embedder {
   private async embed(texts: string[], inputType: string): Promise<number[][]> {
     if (!texts.length) return [];
     const body = await withRetry(async () => {
+      this.usage.requests += 1;
       const response = await fetch("https://api.cohere.com/v2/embed", {
         method: "POST",
         headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
@@ -153,7 +169,10 @@ export class CohereEmbedder implements Embedder {
       if (!response.ok) throw new Error(`Cohere embed ${response.status}: ${(await response.text()).slice(0, 200)}`);
       return await response.json() as { embeddings?: { float?: number[][] } };
     });
-    return checked(body.embeddings?.float ?? [], texts.length, this.dimensions, this.provider);
+    const vectors = checked(body.embeddings?.float ?? [], texts.length, this.dimensions, this.provider);
+    this.usage.texts += texts.length;
+    this.usage.tokens += texts.reduce((sum, text) => sum + estimateTokens(text), 0);
+    return vectors;
   }
 }
 
@@ -173,7 +192,8 @@ export function createEmbedder(options: { provider?: string; apiKey?: string; mo
 }
 
 let singleton: Embedder | undefined;
+/** Query embeddings for search_rag. A separate key keeps a long ingestion run from using up live queries. */
 export function getAgriEmbedder(): Embedder {
-  singleton ??= createEmbedder();
+  singleton ??= createEmbedder({ apiKey: config.agriQueryEmbeddingApiKey });
   return singleton;
 }
