@@ -4,6 +4,7 @@ import { config } from "../../config/index.js";
 import { logger } from "../../observability/logger.js";
 import { IngestionRequest, PersistentIngestionService, safeError } from "../service.js";
 import { FetchResult } from "../../search/fetch/engine.js";
+import { startIngestion } from "../schedule.js";
 
 type StepFetchResult = Omit<FetchResult, "body"> & { bodyBase64?: string };
 
@@ -125,4 +126,16 @@ export const reindexSourceDocument = inngest.createFunction(
   }
 );
 
-export const ingestionFunctions = [ingestSourceDocument, refreshSourceRegistry, reindexSourceDocument];
+export const agriDisasterRefresh = inngest.createFunction(
+  { id: "agri-disaster-refresh", retries: 0 },
+  { cron: "TZ=Asia/Colombo 0 */12 * * *" },
+  async () => (config.disasterCronEnabled ? startIngestion("disaster") : { started: false, reason: "DISASTER_CRON_ENABLED is off" })
+);
+
+export const agriWeeklyRefresh = inngest.createFunction(
+  { id: "agri-weekly-refresh", retries: 0 },
+  { cron: "TZ=Asia/Colombo 0 2 * * 0" },
+  async () => (config.agriWeeklyCronEnabled ? startIngestion("weekly") : { started: false, reason: "AGRI_WEEKLY_CRON_ENABLED is off" })
+);
+
+export const ingestionFunctions = [ingestSourceDocument, refreshSourceRegistry, reindexSourceDocument, agriDisasterRefresh, agriWeeklyRefresh];
