@@ -4,6 +4,7 @@ import { ClaimSchema } from "./claim.js";
 import { SourceDocumentSchema } from "./evidence.js";
 import { HypothesisSchema } from "./hypothesis.js";
 import { ObservationSchema } from "./observation.js";
+import { ResearchReportSchema } from "./research.js";
 
 export const UIActionSchema = z.object({
   id: z.string(),
@@ -169,6 +170,7 @@ export const ResearchResponseSchema = z.object({
       stopReason: z.string().optional(),
     })
     .optional(),
+  report: ResearchReportSchema.optional(),
   sources: z.array(SourceDocumentSchema),
   actions: z.array(UIActionSchema).default([]),
 });

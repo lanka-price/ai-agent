@@ -40,6 +40,42 @@ describe("crop problem evidence", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("expands Supabase hybrid retrieval with crop-specific multilingual symptom aliases", async () => {
+    const fetch = vi.fn(async (url: string) => ({
+      url, finalUrl: url, statusCode: 404, contentType: "text/html", isExtractable: false, statusTag: "http_error" as const, durationMs: 1,
+    }));
+    const ragSearch = vi.fn(async ({ query }: { query: string }) => query.includes("whitefly")
+      ? [{
+          evidenceId: "rag-whitefly", text: "Tomato leaf curl can be associated with whitefly activity.",
+          title: "Tomato field note", sourceOrganization: "Department of Agriculture", url: tomatoUrl,
+        }]
+      : []);
+    const result = await researchCropProblem("Tomato", "Tomato leaves curl and whiteflies", budget, {
+      fetcher: { fetch },
+      rag: { search: ragSearch },
+      search: { search: vi.fn(async () => []) },
+    });
+
+    expect(ragSearch).toHaveBeenCalledTimes(3);
+    expect(ragSearch.mock.calls.map(([input]) => input.query)).toContain("tomato whitefly whiteflies සුදු මැස්සා வெள்ளை ஈ");
+    expect(result.status).toBe("OK");
+    expect(result.evidenceRefs).toContain("rag-whitefly");
+  });
+
+  it("surfaces retrieval outages instead of reporting them as an ordinary no-match", async () => {
+    const result = await researchCropProblem("Tomato", "Tomato leaves curl and whiteflies", budget, {
+      fetcher: { fetch: async (url: string) => ({
+        url, finalUrl: url, statusCode: 503, contentType: "text/html", isExtractable: false, statusTag: "http_error" as const, durationMs: 1,
+      }) },
+      rag: { search: async () => { throw new Error("vector RPC unavailable"); } },
+      search: { search: async () => { throw new Error("web search unavailable"); } },
+    });
+
+    expect(result.status).toBe("UNAVAILABLE");
+    expect(result.warnings?.some((warning) => warning.includes("Supabase knowledge search failed"))).toBe(true);
+    expect(result.warnings?.some((warning) => warning.includes("Official web search failed"))).toBe(true);
+  });
+
   it("lets the model research the crop problem, then present what the evidence supports", async () => {
     const takeOrder: string[] = [];
     const result = await runFarmerAgent({ message: "My tomato leaves are curling", understanding: tomato }, {

@@ -9,7 +9,24 @@ export interface ContextualConflictAnalysis {
   resolutionNote: string;
 }
 
+const MIN_CORROBORATION_AUTHORITY = 0.6;
+
 export class EvidenceEvaluator {
+  private static sourceIdentity(evidence: Evidence): string {
+    const organization = evidence.metadata?.sourceOrganization;
+    if (typeof organization === "string" && organization.trim()) return organization.trim().toLowerCase();
+    const documentId = evidence.metadata?.documentId;
+    if (typeof documentId === "string" && documentId.trim()) return documentId.trim().toLowerCase();
+    if (evidence.sourceUrl) {
+      try {
+        return new URL(evidence.sourceUrl).hostname.toLowerCase();
+      } catch {
+        // Fall through to the source identifier when a legacy record has an invalid URL.
+      }
+    }
+    return evidence.sourceId || evidence.id;
+  }
+
   /**
    * Updates status of missing evidence items based on newly retrieved evidence.
    */
@@ -67,12 +84,15 @@ export class EvidenceEvaluator {
       });
 
       const evidenceIds = matching.map((m) => m.id);
+      const independentSources = new Set(
+        matching.filter((item) => item.authority >= MIN_CORROBORATION_AUTHORITY).map((item) => this.sourceIdentity(item)),
+      );
       let status: MissingEvidence["status"] = "missing";
 
-      if (matching.length >= 2) {
+      if (independentSources.size >= 2) {
         status = "resolved";
         resolvedCount++;
-      } else if (matching.length === 1) {
+      } else if (matching.length > 0) {
         status = "partially_found";
         resolvedCount += 0.5;
       }
@@ -116,13 +136,19 @@ export class EvidenceEvaluator {
   ): ResearchSourceCard[] {
     return sources.slice(0, 5).map((s) => ({
       id: s.id,
-      organization: s.organization || "Sri Lanka Agriculture Portal",
+      organization: s.organization || (() => {
+        try {
+          return new URL(s.url).hostname;
+        } catch {
+          return "Unknown publisher";
+        }
+      })(),
       title: s.title,
       publishedDate: s.publishedAt ? s.publishedAt.toISOString().split("T")[0] : undefined,
-      sourceType: s.sourceType || "official_bulletin",
-      whyRelevant: `Provides official agricultural evidence for ${topic}.`,
+      sourceType: s.sourceType || "unknown",
+      whyRelevant: `Retrieved for research about ${topic}; inspect the cited evidence and source scope.`,
       url: s.url,
-      authorityScore: s.authorityScore || 0.9,
+      authorityScore: s.authorityScore ?? 0.5,
       pageNumbers: s.pageNumbers,
       storageObjectPath: s.storageObjectPath,
     }));
@@ -205,8 +231,7 @@ export class ContextualConflictResolver {
       return {
         isConflict: false,
         scopeDifference: "wholesale_vs_retail",
-        resolutionNote:
-          "Reported difference is a scope variation: Wholesale distribution centres experienced short supply arrivals while retail markets reflected earlier stock buffer or consumer-level inventories.",
+        resolutionNote: "Wholesale and retail observations describe different market levels and should be compared as separate scopes, not treated as a direct contradiction.",
       };
     }
 
@@ -218,14 +243,14 @@ export class ContextualConflictResolver {
       return {
         isConflict: false,
         scopeDifference: "regional_market_difference",
-        resolutionNote: `Regional supply variations observed: ${aLoc} arrivals differed from ${bLoc} market conditions.`,
+        resolutionNote: `The observations refer to different locations (${aLoc} and ${bLoc}) and should be treated as separate geographic scopes.`,
       };
     }
 
     // True contradiction across identical scope
     return {
       isConflict: true,
-      resolutionNote: "Direct contradiction detected across sources reporting on the same market and reporting period.",
+      resolutionNote: "Potentially conflicting statements were found; the retrieved text does not establish whether their source, location, date, and market scopes match.",
     };
   }
 }

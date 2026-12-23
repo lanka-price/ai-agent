@@ -70,6 +70,10 @@ Never commit `.env`.
 | `npm run ingest -- --source <key\|weekly\|all>` | Agri corpus ingestion ([docs/agri-corpus.md](docs/agri-corpus.md)) |
 | `npm run ingest:prod -- --source disaster` | Same, from the compiled `dist/` |
 
+## Deep research reports
+
+`POST /api/ai/research` accepts `{ "topic": "...", "language": "en" }` (also `si` or `ta`) and returns the research response with a structured `response.report` and a ready-to-render `response.report.markdown`. The report connects verified findings to evidence IDs and source citations, records the search queries and stop reason, and lists evidence gaps, conflicts, and limitations. The workflow checks structured records and the Supabase hybrid vector/full-text corpus before bounded external discovery; missing evidence is reported as a gap, not as proof that no source exists.
+
 ## Deploy
 
 Push to `main` on `lanka-price/ai-agent` runs deploy: build → SCP `dist` to the VM → `systemctl restart lankaprice-agent` → `GET /health`.

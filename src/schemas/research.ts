@@ -110,6 +110,72 @@ export const ResearchSourceCardSchema = z.object({
 });
 export type ResearchSourceCard = z.infer<typeof ResearchSourceCardSchema>;
 
+export const ResearchReportSourceSchema = z.object({
+  id: z.string(),
+  citation: z.string(),
+  title: z.string(),
+  organization: z.string(),
+  url: z.string(),
+  sourceType: z.string(),
+  authorityScore: z.number().min(0).max(1),
+  publishedAt: z.coerce.date().optional(),
+  retrievedAt: z.coerce.date(),
+  pageNumbers: z.array(z.number().int().positive()).optional(),
+});
+
+export const ResearchReportEvidenceSchema = z.object({
+  id: z.string(),
+  citation: z.string(),
+  type: EvidenceSchema.shape.type,
+  excerpt: z.string(),
+  sourceId: z.string().optional(),
+  sourceCitation: z.string().optional(),
+  sourceTitle: z.string().optional(),
+  sourceUrl: z.string().optional(),
+  sourceType: z.string().optional(),
+  publishedAt: z.coerce.date().optional(),
+  retrievedAt: z.coerce.date(),
+  relevance: z.number().min(0).max(1),
+  authority: z.number().min(0).max(1),
+  freshness: z.number().min(0).max(1),
+});
+
+export const ResearchReportSchema = z.object({
+  generatedAt: z.coerce.date(),
+  question: z.string(),
+  objective: ResearchObjectiveSchema,
+  status: z.enum(["complete", "partial", "insufficient_evidence"]),
+  executiveSummary: z.string(),
+  findings: z.array(z.object({
+    claimId: z.string(),
+    statement: z.string(),
+    status: z.enum(["SUPPORTED", "PARTIAL", "CONFLICTING"]),
+    confidence: z.number().min(0).max(1),
+    evidenceIds: z.array(z.string()),
+  })),
+  evidence: z.array(ResearchReportEvidenceSchema),
+  sources: z.array(ResearchReportSourceSchema),
+  coverage: z.object({
+    score: z.number().min(0).max(1),
+    resolved: z.array(z.string()),
+    partiallyFound: z.array(z.string()),
+    unresolved: z.array(z.string()),
+  }),
+  methodology: z.object({
+    internalSourcesCheckedFirst: z.boolean(),
+    queries: z.array(z.string()),
+    iterations: z.number().int().min(0),
+    knowledgeBasePassages: z.number().int().min(0),
+    externalSourcesReviewed: z.number().int().min(0),
+    externalRetrievalFailures: z.number().int().min(0),
+    stopReason: z.string(),
+  }),
+  conflicts: z.array(z.string()),
+  limitations: z.array(z.string()),
+  markdown: z.string(),
+});
+export type ResearchReport = z.infer<typeof ResearchReportSchema>;
+
 export const ResearchStateSchema = z.object({
   researchId: z.string(),
   question: z.string(),
