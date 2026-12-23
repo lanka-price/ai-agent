@@ -93,7 +93,10 @@ function guideSections(html: string, url: string): Passage[] {
 async function readGuide(fetcher: Dependencies["fetcher"], url: string, crop: string): Promise<Passage[]> {
   if (!trusted(url)) return [];
   const result = await fetcher.fetch(url, { timeoutMs: 5500, maxRetries: 0, maxSizeInBytes: 1_800_000 });
-  if (!result.html || !trusted(result.finalUrl)) return [];
+  if (!trusted(result.finalUrl)) return [];
+  if (!result.html || !result.isExtractable || result.statusCode !== 200) {
+    throw new Error(`Official source returned ${result.statusCode} (${result.statusTag}).`);
+  }
   const curated = officialGuide[crop] && new URL(result.finalUrl).pathname.replace(/\/$/, "") === `/${officialGuide[crop]}`;
   const blocks = htmlToBlocks(result.html, result.finalUrl);
   const title = blocks.find((block) => block.type === "heading" && isCropMatch(block.text ?? "", crop))?.text;
@@ -105,14 +108,30 @@ async function readGuide(fetcher: Dependencies["fetcher"], url: string, crop: st
   return [...guideSections(result.html, result.finalUrl), ...passages];
 }
 
-async function boundedArchive(rag: Dependencies["rag"], query: string): Promise<Passage[]> {
+async function boundedArchive(rag: Dependencies["rag"], queries: string[]): Promise<{ passages: Passage[]; warnings: string[] }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      rag.search({ query, topK: 12 }).then((hits) => hits.map((hit) => ({
-        id: hit.evidenceId, text: hit.text, title: hit.title, source: hit.sourceOrganization ?? new URL(hit.url).hostname, url: hit.url,
-      }))).catch(() => []),
-      new Promise<Passage[]>((resolve) => { timer = setTimeout(() => resolve([]), 5500); }),
+      Promise.all(queries.map(async (query) => {
+        try {
+          const hits = await rag.search({ query, topK: 12 });
+          return {
+            passages: hits.map((hit) => ({
+              id: hit.evidenceId, text: hit.text, title: hit.title,
+              source: hit.sourceOrganization ?? new URL(hit.url).hostname, url: hit.url,
+            })),
+            warnings: [],
+          };
+        } catch {
+          return { passages: [], warnings: ["Supabase knowledge search failed."] };
+        }
+      })).then((results) => ({
+        passages: results.flatMap((result) => result.passages),
+        warnings: results.flatMap((result) => result.warnings),
+      })),
+      new Promise<{ passages: Passage[]; warnings: string[] }>((resolve) => {
+        timer = setTimeout(() => resolve({ passages: [], warnings: ["Supabase knowledge search timed out."] }), 5500);
+      }),
     ]);
   } finally {
     clearTimeout(timer);
@@ -125,35 +144,58 @@ export async function researchCropProblem(
   const started = Date.now();
   const crop = cropKey(cropName);
   const query = [crop, ...(context.need?.informationNeeds ?? []), problem].join(" ").slice(0, 300);
-  const envelope = (blocks: Passage[]): ToolEnvelope => ({
-    status: blocks.length > 0 ? "OK" : "NO_DATA",
+  const envelope = (blocks: Passage[], warnings: string[] = []): ToolEnvelope => ({
+    status: blocks.length > 0 ? "OK" : warnings.length > 0 ? "UNAVAILABLE" : "NO_DATA",
     data: { blocks },
     evidenceRefs: blocks.map((block) => block.id),
+    warnings,
     meta: { tool: TOOL, latencyMs: Date.now() - started },
   });
   if (!crop) return envelope([]);
 
   const direct = officialGuide[crop] ? `https://doa.gov.lk/${officialGuide[crop]}/` : undefined;
-  const [archive, guide] = await Promise.all([
-    boundedArchive(rag, query),
-    direct ? readGuide(fetcher, direct, crop).catch(() => []) : Promise.resolve([]),
+  const symptomQueries = symptomAliases
+    .filter(({ pattern }) => pattern.test(problem))
+    .map(({ local }) => `${crop} ${local}`);
+  const archiveQueries = [...new Set([query, ...symptomQueries])].slice(0, 3);
+  const warnings: string[] = [];
+  const [archiveResult, guide] = await Promise.all([
+    boundedArchive(rag, archiveQueries),
+    direct ? readGuide(fetcher, direct, crop).catch(() => {
+      warnings.push("Official crop guide fetch failed.");
+      return [];
+    }) : Promise.resolve([]),
   ]);
-  const initial = ranked([...guide, ...archive], query, crop);
+  warnings.push(...archiveResult.warnings);
+  const initial = ranked([...guide, ...archiveResult.passages], query, crop);
   const explicitSymptoms = symptomAliases.filter(({ pattern }) => pattern.test(problem));
   const guideCoversSymptoms = explicitSymptoms.length > 1 && initial.some(({ text }) =>
     explicitSymptoms.every((alias) => matchesSymptom(alias, text)));
-  if (guideCoversSymptoms || initial.length >= 2 || context.budgets.maxWebSearches < 1) return envelope(initial);
+  if (guideCoversSymptoms || initial.length >= 2 || context.budgets.maxWebSearches < 1) return envelope(initial, warnings);
 
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    const hits = await Promise.race([
-      search.search(`${query.slice(0, 180)} site:doa.gov.lk`, 5).catch(() => []),
-      new Promise<Awaited<ReturnType<typeof search.search>>>((resolve) => { timeout = setTimeout(() => resolve([]), 5000); }),
+    const outcome = await Promise.race([
+      search.search(`${query.slice(0, 180)} site:doa.gov.lk`, 5)
+        .then((hits) => ({ hits }))
+        .catch((error) => ({ hits: [], error })),
+      new Promise<{ hits: Awaited<ReturnType<typeof search.search>>; timedOut: true }>((resolve) => {
+        timeout = setTimeout(() => resolve({ hits: [], timedOut: true }), 5000);
+      }),
     ]);
+    if ("error" in outcome) {
+      warnings.push("Official web search failed.");
+    } else if ("timedOut" in outcome) {
+      warnings.push("Official web search timed out.");
+    }
+    const hits = outcome.hits;
     const candidates = [...new Set(hits.filter((hit) => trusted(hit.url) && isCropMatch(hit.title, crop)).map((hit) => hit.url))]
       .filter((url) => url !== direct).slice(0, Math.min(2, context.budgets.maxFetchedSources));
-    const pages = await Promise.all(candidates.map((url) => readGuide(fetcher, url, crop).catch(() => [])));
-    return envelope(ranked([...initial, ...pages.flat()], query, crop));
+    const pages = await Promise.all(candidates.map((url) => readGuide(fetcher, url, crop).catch(() => {
+      warnings.push("An official source fetch failed.");
+      return [];
+    })));
+    return envelope(ranked([...initial, ...pages.flat()], query, crop), warnings);
   } finally {
     clearTimeout(timeout);
   }

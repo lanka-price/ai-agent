@@ -202,7 +202,7 @@ describe("V4 Autonomous Research Agent Hardening & Multi-Pass Loop", () => {
     const analysis = ContextualConflictResolver.analyzeConflict(evWholesale, evRetail);
     expect(analysis.isConflict).toBe(false);
     expect(analysis.scopeDifference).toBe("wholesale_vs_retail");
-    expect(analysis.resolutionNote).toContain("Wholesale distribution centres experienced short supply");
+    expect(analysis.resolutionNote).toContain("different market levels");
   });
 
   // Test 8: Search budget enforced -> Hard stop after max iterations

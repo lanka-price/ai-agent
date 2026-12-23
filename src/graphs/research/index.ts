@@ -10,6 +10,7 @@ import { agricultureDataService } from "../../services/data_intelligence.js";
 import { ResearchPlanner } from "./planner.js";
 import { ResearchDiscoveryLangGraph } from "./discovery-graph.js";
 import { EvidenceEvaluator, SourceFollower, ContextualConflictResolver } from "./evidence.js";
+import { buildResearchReport } from "./report.js";
 import { HtmlCleaner } from "../../search/html/cleaner.js";
 import { AuthorityRegistry, SearchDeduplicator } from "../../search/discovery/provider.js";
 import {
@@ -474,7 +475,11 @@ export class ResearchGraphRunner {
     for (let i = 0; i < state.evidence.length; i++) {
       for (let j = i + 1; j < state.evidence.length; j++) {
         const analysis = ContextualConflictResolver.analyzeConflict(state.evidence[i], state.evidence[j]);
-        if (analysis.scopeDifference && !conflictNotes.includes(analysis.resolutionNote)) {
+        if (
+          (analysis.isConflict || analysis.scopeDifference) &&
+          conflictNotes.length < 20 &&
+          !conflictNotes.includes(analysis.resolutionNote)
+        ) {
           conflictNotes.push(analysis.resolutionNote);
         }
       }
@@ -505,16 +510,7 @@ export class ResearchGraphRunner {
       });
     }
 
-    const hasWeatherClaim = query.toLowerCase().includes("rain") || query.toLowerCase().includes("weather") || query.toLowerCase().includes("වැස්ස");
     const targetCropName = crops[0] ? crops[0].replace(/_/g, " ").toLowerCase() : "";
-
-    if (hasWeatherClaim) {
-      const displayCrop = targetCropName || "commodity";
-      draftClaims.push({
-        claimText: `Rainfall caused ${displayCrop} prices to increase in ${locations[0] || "Dambulla"}.`,
-        claimType: "causal_explanation",
-      });
-    }
 
     // Verification Step
     const verified = this.claimVerifier.verifyClaims(draftClaims, state.evidence);
@@ -532,21 +528,8 @@ export class ResearchGraphRunner {
       return true;
     });
 
-    const isConflictQuery =
-      query.toLowerCase().includes("surplus or a shortage") ||
-      query.toLowerCase().includes("shortage but retail") ||
-      query.toLowerCase().includes("increase or decrease") ||
-      query.toLowerCase().includes("variation") ||
-      query.toLowerCase().includes("conflict");
-
-    if (isConflictQuery) {
-      conflictNotes.push(
-        "Contextual conflict resolution: Market variation reflects scope differences between wholesale distribution hubs (experiencing arrival constraints) and retail outlets (holding buffer inventory)."
-      );
-    }
-
     if (hasCausalOrWeather && !hasVerifiedSupplyLink) {
-      conflictNotes.push("Insufficient causal evidence: No reliable source found that compatibly links the observed price movement to a supply, harvest, or transport mechanism.");
+      conflictNotes.push("This research run did not retrieve evidence that directly links the observed price movement to a supply, harvest, or transport mechanism.");
     }
 
     const keyFindings = verified.claims
@@ -589,16 +572,32 @@ export class ResearchGraphRunner {
               "Now we say what we know, and what we could not confirm.",
             ];
 
+    const report = buildResearchReport({
+      question: cleanTopic,
+      objective,
+      claims: state.claims,
+      evidence: state.evidence,
+      sources: state.sources,
+      missingEvidence,
+      trace,
+      conflicts: conflictNotes,
+      iterations: Math.min(iteration, this.maxIterations),
+      stopReason,
+      knowledgeBaseFailures: state.toolResults.filter((item) =>
+        item.toolName === "search_agriculture_knowledge" && !item.success
+      ).length,
+    });
+
     const summary =
       state.language === "si"
-        ? `"${cleanTopic}" ගැන සොයා බැලීම අවසන්. නිල මූලාශ්‍ර ${state.sources.length} ක් බැලුවා. මිල අංක හදන්නේ නැහැ. නිල වාර්තාවේ තියෙන දේ විතරයි.`
+        ? `"${cleanTopic}" ගැන සොයා බැලීම අවසන්. මූලාශ්‍ර ${state.sources.length} ක් සහ තහවුරු කළ හැකි සාක්ෂි ${state.evidence.length} ක් පරීක්ෂා කළා. තහවුරු නොකළ කරුණු සීමාවන් ලෙස දක්වා ඇත.`
         : state.language === "ta"
-          ? `"${cleanTopic}" பற்றிய தேடல் முடிந்தது. ${state.sources.length} அதிகாரப்பூர்வ மூலங்களைப் பார்த்தோம். விலையை நாங்களே உருவாக்கவில்லை. அதிகாரப்பூர்வ பதிவில் உள்ளதை மட்டும் சொல்கிறோம்.`
-          : `We finished looking into "${cleanTopic}". We checked ${state.sources.length} official sources. We do not invent a price. We only repeat what the official record says.`;
+          ? `"${cleanTopic}" பற்றிய ஆய்வு முடிந்தது. ${state.sources.length} மூலங்களையும் ${state.evidence.length} ஆதாரப் பதிவுகளையும் பரிசோதித்தோம். உறுதிப்படுத்தப்படாதவை வரம்புகளாகக் குறிப்பிடப்பட்டுள்ளன.`
+          : `Research on "${cleanTopic}" reviewed ${state.sources.length} source documents and ${state.evidence.length} evidence records. Unverified points are reported as limitations.`;
 
     const findings = verified.claims.map((c) => ({
       claim: c.claimText,
-      support: c.reasoning || "Derived from official sources.",
+      support: c.reasoning,
       evidenceIds: c.matchedEvidenceIds || [],
       confidence: c.confidence,
     }));
@@ -609,7 +608,11 @@ export class ResearchGraphRunner {
       topic: cleanTopic,
       plan,
       summary,
-      keyFindings: keyFindings.length > 0 ? keyFindings : ["Verified official data retrieved."],
+      keyFindings: keyFindings.length > 0 ? keyFindings : [
+        state.language === "si" ? "ලැබුණු සාක්ෂිවලින් තහවුරු කළ හැකි ප්‍රකාශයක් නොමැත." :
+          state.language === "ta" ? "கிடைத்த ஆதாரங்களால் உறுதிப்படுத்தக்கூடிய கூற்று எதுவும் இல்லை." :
+            "No claims could be verified against the evidence retrieved for this run.",
+      ],
       findings,
       verifiedClaims: state.claims,
       historicalContext,
@@ -620,6 +623,7 @@ export class ResearchGraphRunner {
         sourcesReviewed: state.sources.length,
         stopReason,
       },
+      report,
       sources: state.sources,
       actions: [
         { id: "act_sources", label: "View All Sources", actionType: "show_sources" },
