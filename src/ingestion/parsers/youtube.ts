@@ -131,6 +131,11 @@ export async function transcribeYoutube(video: YoutubeVideo, apiKey: string, mod
     images: [],
     quality: "ok",
     warnings: [],
-    extra: { video_url: video.url, channel: video.channel, ...(video.thumbnailUrl ? { thumbnail_url: video.thumbnailUrl } : {}) },
+    extra: {
+      video_url: video.url,
+      video_duration_seconds: video.durationSeconds,
+      channel: video.channel,
+      ...(video.thumbnailUrl ? { thumbnail_url: video.thumbnailUrl } : {}),
+    },
   };
 }

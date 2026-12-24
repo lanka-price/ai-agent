@@ -20,6 +20,12 @@ export const PresentAnswerSchema = z.object({
     url: z.string().min(8).max(600).describe("An image address that appeared in a tool result. Nothing else is shown."),
     caption: z.string().max(260).default("").describe("What the farmer should look at in the picture."),
   })).max(3),
+  videos: z.array(z.object({
+    url: z.string().min(8).max(600).describe("A video address that appeared in a tool result."),
+    title: z.string().min(1).max(200).describe("The video title from its source."),
+    thumbnail_url: z.string().min(8).max(600).optional(),
+    duration: z.number().int().positive().max(86400).optional().describe("Duration in seconds."),
+  })).max(2).default([]),
   limitations: z.array(z.string().min(1).max(400)).max(6).describe("What is not confirmed, and advice that is general rather than from a source."),
   followUp: z.string().max(300).optional().describe("One question offering a refinement of this answer. Never a fact you should have asked before researching."),
 });
@@ -39,6 +45,7 @@ export interface CheckedAnswer {
   sections: Array<{ title: string; kind?: "steps" | "points"; lines: string[] }>;
   metrics: Array<{ label: string; value: string }>;
   images: Array<{ url: string; caption: string }>;
+  videos?: Array<{ url: string; title: string; thumbnail_url?: string; duration?: number }>;
   limitations: string[];
   followUp?: string;
 }
@@ -94,6 +101,52 @@ export function imageUrlsIn(value: unknown, out: Set<string> = new Set(), inPict
   return out;
 }
 
+/** Only video and thumbnail URLs present in tool-result video metadata can be presented. */
+export function videoUrlsIn(value: unknown, out: Set<string> = new Set(), inVideoList = false): Set<string> {
+  if (typeof value === "string") {
+    if (inVideoList && /^https:\/\//i.test(value)) out.add(value);
+  } else if (Array.isArray(value)) {
+    value.forEach((item) => videoUrlsIn(item, out, inVideoList));
+  } else if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.video_url === "string" && /^https:\/\//i.test(record.video_url)) out.add(record.video_url);
+    if (typeof record.thumbnail_url === "string" && /^https:\/\//i.test(record.thumbnail_url) &&
+      (typeof record.video_url === "string" || inVideoList)) out.add(record.thumbnail_url);
+    for (const [key, child] of Object.entries(record)) {
+      if (key === "videos") videoUrlsIn(child, out, true);
+      else if (inVideoList && key === "url" && typeof child === "string" && /^https:\/\//i.test(child)) out.add(child);
+      else if (key !== "video_url" && key !== "thumbnail_url" && child && typeof child === "object") {
+        videoUrlsIn(child, out, inVideoList);
+      }
+    }
+  }
+  return out;
+}
+
+export function videoMetadataIn(
+  value: unknown,
+  out: Map<string, { title: string; thumbnail_url?: string; duration?: number }> = new Map(),
+  inVideoList = false,
+): typeof out {
+  if (Array.isArray(value)) {
+    value.forEach((item) => videoMetadataIn(item, out, inVideoList));
+  } else if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const url = typeof record.video_url === "string" ? record.video_url : inVideoList && typeof record.url === "string" ? record.url : undefined;
+    const title = typeof record.video_title === "string" ? record.video_title : inVideoList && typeof record.title === "string" ? record.title : undefined;
+    if (url && /^https:\/\//i.test(url) && title?.trim()) {
+      const thumbnail = typeof record.thumbnail_url === "string" && /^https:\/\//i.test(record.thumbnail_url) ? record.thumbnail_url : undefined;
+      const duration = typeof record.video_duration_seconds === "number" ? record.video_duration_seconds :
+        inVideoList && typeof record.duration === "number" ? record.duration : undefined;
+      out.set(url, { title: title.trim(), ...(thumbnail ? { thumbnail_url: thumbnail } : {}), ...(duration ? { duration } : {}) });
+    }
+    for (const [key, child] of Object.entries(record)) {
+      if (child && typeof child === "object") videoMetadataIn(child, out, key === "videos" || inVideoList);
+    }
+  }
+  return out;
+}
+
 function cleanMetrics(metrics: PresentedAnswer["metrics"]): CheckedAnswer["metrics"] {
   const seen = new Set<string>();
   return metrics.flatMap((metric) => {
@@ -109,11 +162,16 @@ function cleanMetrics(metrics: PresentedAnswer["metrics"]): CheckedAnswer["metri
 /** Drops anything the model wrote that no tool result can back. */
 export function checkedAnswer(answer: PresentedAnswer, records: ToolExecutionRecord[]): CheckedAnswer {
   const allowed = imageUrlsIn(records.map((record) => record.envelope.data));
+  const allowedVideos = videoMetadataIn(records.map((record) => record.envelope.data), new Map());
   const images = answer.images.flatMap((image) => {
     if (!allowed.has(image.url)) return [];
     const caption = clip(image.caption, 160);
     return [{ url: image.url, caption }];
   }).slice(0, 3);
+  const videos = (answer.videos ?? []).flatMap((video) => {
+    const source = allowedVideos.get(video.url);
+    return source ? [{ url: video.url, ...source }] : [];
+  }).slice(0, 2);
   return {
     summary: answer.summary.split(/\n+/).map((line) => line.trim()).filter(Boolean),
     sections: answer.sections.slice(0, 5).map((section) => ({
@@ -121,6 +179,7 @@ export function checkedAnswer(answer: PresentedAnswer, records: ToolExecutionRec
     })),
     metrics: cleanMetrics(answer.metrics),
     images,
+    videos,
     limitations: answer.limitations.slice(0, 4).map((line) => clip(line, 300)).filter(Boolean),
     ...(answer.followUp?.trim() ? { followUp: clip(answer.followUp, 200).replace(/^[\s,;:.]+/u, "") } : {}),
   };
@@ -187,10 +246,18 @@ export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRec
     ...answer.images.map((image) => ({ type: "image" as const, url: image.url, caption: image.caption, source: sourceFor(image.url) })),
     ...others.filter((block) => block.type === "image"),
   ].filter((image, index, all) => all.findIndex((other) => other.url === image.url) === index).slice(0, 3);
+  const videos = (answer.videos ?? []).map((video) => ({
+    type: "video" as const,
+    url: video.url,
+    title: video.title,
+    ...(video.thumbnail_url ? { thumbnail_url: video.thumbnail_url } : {}),
+    ...(video.duration !== undefined ? { duration: video.duration } : {}),
+  }));
   return [
     ...answer.metrics.map((metric) => ({ type: "metric" as const, label: metric.label, value: metric.value })),
     ...others.filter((block) => block.type === "table").slice(0, 1),
     ...images,
+    ...videos,
     ...limitations.map((text) => ({ type: "warning" as const, text })),
     ...[...guideCards, ...others.filter((block) => block.type === "evidence")].slice(0, 2),
   ];

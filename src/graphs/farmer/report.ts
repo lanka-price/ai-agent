@@ -7,6 +7,7 @@ export type ReportBlock =
   | { type: "table"; headers: string[]; rows: string[][] }
   | { type: "evidence"; id: string; summary: string; source?: string; url?: string; page?: string | number }
   | { type: "image"; url: string; caption?: string; source?: string }
+  | { type: "video"; url: string; title: string; thumbnail_url?: string; duration?: number }
   | { type: "warning"; text: string };
 
 /**

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { groundPresentation, pestsIn } from "../../src/graphs/farmer/verify.js";
 import { compactToolContent } from "../../src/graphs/farmer/evidence-scope.js";
 import { FARMER_SYSTEM_PROMPT } from "../../src/graphs/farmer/prompt.js";
-import { presentedReport, type CheckedAnswer } from "../../src/graphs/farmer/presentation.js";
+import { PresentAnswerSchema, checkedAnswer, presentedReport, videoUrlsIn, type CheckedAnswer } from "../../src/graphs/farmer/presentation.js";
 import { reportFromRecords } from "../../src/graphs/farmer/report.js";
 import type { ToolExecutionRecord } from "../../src/graphs/farmer/types.js";
 
 const IMAGE = (n: number) => `https://x.supabase.co/storage/v1/object/public/agri-images/slgap/banana-guide/${n}.png`;
+const VIDEO = "https://www.youtube.com/watch?v=banana";
+const THUMBNAIL = "https://i.ytimg.com/vi/banana/hqdefault.jpg";
 
 function corpusRecord(blocks: Array<Record<string, unknown>>): ToolExecutionRecord {
   return { id: "r1", name: "search_rag", args: { query: "banana aphid" }, envelope: { status: "OK", data: { blocks }, meta: { tool: "search_rag", latencyMs: 1 } } };
@@ -30,6 +32,78 @@ describe("images from tool results survive the sentence checks", () => {
     expect(grounded.answer.summary).toEqual([]);
     expect(grounded.answer.sections).toEqual([]);
     expect(grounded.answer.images).toEqual([{ url: IMAGE(11), caption: "Bunchy top" }]);
+  });
+
+  describe("videos in presented answers", () => {
+    const baseAnswer = {
+      summary: "The linked video shows pruning.",
+      sections: [{ title: "Video", lines: ["The video demonstrates the pruning steps."] }],
+      metrics: [],
+      images: [],
+      limitations: [],
+    };
+
+    it("allows up to two bounded video records", () => {
+      const first = { url: VIDEO, title: "Pruning banana", thumbnail_url: THUMBNAIL, duration: 95 };
+      const parsed = PresentAnswerSchema.parse({ ...baseAnswer, videos: [first, { url: "https://example.test/second", title: "Second" }] });
+      expect(parsed.videos).toEqual([first, { url: "https://example.test/second", title: "Second" }]);
+      expect(PresentAnswerSchema.safeParse({ ...baseAnswer, videos: [first, first, first] }).success).toBe(false);
+      expect(PresentAnswerSchema.safeParse({ ...baseAnswer, videos: [{ url: VIDEO, title: "" }] }).success).toBe(false);
+    });
+
+    describe("pest-name provenance across answer languages", () => {
+      const cases = [
+        { language: "en" as const, pest: "aphids", line: "Aphids may affect the crop." },
+        { language: "si" as const, pest: "කුඩිත්තන්", line: "කුඩිත්තන් විය හැක." },
+        { language: "ta" as const, pest: "அசுவினி", line: "அசுவினி இருக்க வாய்ப்பு உண்டு." },
+      ];
+
+      it.each(cases)("$language permits farmer-mentioned, retrieved-record, and photo-record pest names", async ({ language, pest, line }) => {
+        const answer: CheckedAnswer = { summary: [], sections: [{ title: "Possible pest", lines: [line] }], metrics: [], images: [], limitations: [] };
+        const farmerNamed = await groundPresentation(answer, [], language, { mentionedPests: pestsIn(pest) });
+        expect(farmerNamed.answer.sections[0]?.lines).toEqual([line]);
+
+        const recordNamed = await groundPresentation(answer, [corpusRecord([{ ...aphidBlock, text: pest }])], language);
+        expect(recordNamed.answer.sections[0]?.lines).toEqual([line]);
+
+        const photoRecord: ToolExecutionRecord = {
+          id: "photo:analysis",
+          name: "analyze_photo",
+          args: {},
+          envelope: { status: "OK", data: { findings: [{ name: pest, category: "pest", visible_evidence: "leaf damage" }] }, meta: { tool: "analyze_photo", latencyMs: 1 } },
+        };
+        const photoNamed = await groundPresentation(answer, [photoRecord], language);
+        expect(photoNamed.answer.sections[0]?.lines).toEqual([line]);
+      });
+    });
+
+    it("keeps only videos and thumbnails returned by tools without withholding their text", async () => {
+      const record = corpusRecord([{
+        ...aphidBlock,
+        video_url: VIDEO,
+        video_title: "Banana pruning",
+        thumbnail_url: THUMBNAIL,
+        video_duration_seconds: 95,
+      }]);
+      const parsed = PresentAnswerSchema.parse({
+        ...baseAnswer,
+        videos: [
+          { url: VIDEO, title: "Banana pruning", thumbnail_url: THUMBNAIL, duration: 95 },
+          { url: "https://attacker.example/video", title: "Unsupported link", thumbnail_url: "https://attacker.example/poster.jpg" },
+        ],
+      });
+      expect([...videoUrlsIn(record.envelope.data)]).toEqual([VIDEO, THUMBNAIL]);
+      expect(checkedAnswer(parsed, [record]).videos).toEqual([parsed.videos[0]]);
+
+      const grounded = await groundPresentation({
+        ...checkedAnswer(parsed, []),
+        summary: [baseAnswer.summary],
+        sections: [{ title: "Video", lines: [baseAnswer.sections[0].lines[0]] }],
+        videos: [{ ...parsed.videos[0], title: "Model-invented title", duration: 999 }],
+      }, [record], "en");
+      expect(grounded.answer.sections[0].lines).toEqual(["The video demonstrates the pruning steps."]);
+      expect(grounded.answer.videos).toEqual([parsed.videos[0]]);
+    });
   });
 
   it("shows the pictures a corpus block carries, at most three, without repeats or background blocks", () => {
