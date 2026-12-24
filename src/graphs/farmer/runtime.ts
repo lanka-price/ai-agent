@@ -12,6 +12,7 @@ import { explicitPriceTarget, spotCommodity } from "./references.js";
 import { answersPendingQuestion, recallCase, type AnswerLanguage } from "./research-case.js";
 import type { EvidenceExcerpt, JudgedRelevance, RetrievalNeed } from "./relevance.js";
 import { answerLanguage, FarmerUnderstandingSchema, withSessionLocation, type FarmerUnderstanding } from "./understanding.js";
+import { hydrateSessionMemory, persistSessionMemory } from "./session-memory.js";
 import { CAPABILITY_GROUPS, DEFAULT_BUDGETS, type CapabilityGroup, type FarmerBudgets, type FarmerInput, type FarmerOutput, type ToolCallingChat } from "./types.js";
 
 /** A research turn reads more than a price lookup: a guide, an entry of it, a source, a picture. */
@@ -147,6 +148,9 @@ function photoProblem(input: FarmerInput): FarmerUnderstanding | undefined {
 
 export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutput> {
   const started = Date.now();
+  // Best-effort and never throws: seeds this process's memory with the session's stored focus and
+  // case before anything below reads them, so a conversation survives restarts and deploys.
+  await hydrateSessionMemory(input.sessionId);
   const filter = process.env.FARMER_CAPABILITY_FILTER === "on";
   const scriptLanguage = /[\u0B80-\u0BFF]/u.test(input.message) ? "ta" : /[\u0D80-\u0DFF]|\bkalin mase ekka compare karanna\b/iu.test(input.message) ? "si" : undefined;
   let request = scriptLanguage ? { ...input, language: scriptLanguage as "si" | "ta" } : input;
@@ -225,5 +229,8 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
       cardRelevant: request.understanding.cardRelevant,
     },
   }, "Farmer agent finished");
+  // Best-effort and never throws: stores what this turn left in memory (or drops the row when a
+  // session has nothing left) so the next turn — possibly served by a restarted process — recalls it.
+  await persistSessionMemory(output.sessionId ?? input.sessionId);
   return output;
 }

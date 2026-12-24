@@ -7,6 +7,7 @@ import { FetchResult } from "../../search/fetch/engine.js";
 import { startIngestion } from "../schedule.js";
 import { SupabaseAgriRepository } from "../../repositories/supabase_agri_repository.js";
 import { warnForStaleSources } from "../health.js";
+import { cleanupExpiredSessionMemory } from "../../graphs/farmer/session-memory.js";
 
 type StepFetchResult = Omit<FetchResult, "body"> & { bodyBase64?: string };
 
@@ -150,4 +151,10 @@ export const agriIngestionHealthcheck = inngest.createFunction(
   }
 );
 
-export const ingestionFunctions = [ingestSourceDocument, refreshSourceRegistry, reindexSourceDocument, agriDisasterRefresh, agriWeeklyRefresh, agriIngestionHealthcheck];
+export const agentSessionMemoryCleanup = inngest.createFunction(
+  { id: "agent-session-memory-cleanup", retries: 0 },
+  { cron: "TZ=Asia/Colombo 30 3 * * *" },
+  async () => cleanupExpiredSessionMemory()
+);
+
+export const ingestionFunctions = [ingestSourceDocument, refreshSourceRegistry, reindexSourceDocument, agriDisasterRefresh, agriWeeklyRefresh, agriIngestionHealthcheck, agentSessionMemoryCleanup];

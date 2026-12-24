@@ -145,3 +145,29 @@ export function answersPendingQuestion(research: ResearchCase | undefined, messa
 export function clearCasesForTests(): void {
   cases.clear();
 }
+
+/**
+ * Durable-memory support (see src/graphs/farmer/session-memory.ts): a detached copy of the live
+ * case, or undefined when absent/expired. ResearchCase already carries its own absolute expiry.
+ */
+export function snapshotCase(sessionId: string | undefined): ResearchCase | undefined {
+  const found = recallCase(sessionId);
+  if (!found) return undefined;
+  return {
+    ...found,
+    turns: found.turns.map((turn) => ({ ...turn })),
+    findings: found.findings.map((finding) => ({ ...finding, args: { ...finding.args } })),
+    pending: found.pending ? { question: found.pending.question, options: [...found.pending.options] } : undefined,
+    understanding: found.understanding ? { ...found.understanding } : undefined,
+  };
+}
+
+/** Restores a case loaded from the durable store, keeping its own absolute expiry. */
+export function restoreCase(sessionId: string, restored: ResearchCase): void {
+  if (restored.expires <= Date.now()) return;
+  cases.set(sessionId, restored);
+  if (cases.size > MAX_SESSIONS) {
+    const oldest = cases.keys().next().value;
+    if (oldest !== undefined) cases.delete(oldest);
+  }
+}
