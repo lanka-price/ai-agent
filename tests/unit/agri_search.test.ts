@@ -12,6 +12,14 @@ vi.mock("../../src/graphs/farmer/agri-search.js", async (importOriginal) => ({
   searchAgriCorpus: mocks.corpus,
 }));
 vi.mock("../../src/tools/rag/index.js", () => ({ RAGService: class { search = mocks.ragSearch; } }));
+vi.mock("../../src/tools/weather/index.js", () => ({
+  WeatherTool: {
+    getWeatherData: vi.fn(async ({ location }: { location: string }) => ({
+      status: "OK",
+      current: { location, source: "Weather fixture", observedAt: "2026-12-20T05:00:00Z", condition: "Rain" },
+    })),
+  },
+}));
 
 const realSearch = (await vi.importActual<typeof import("../../src/graphs/farmer/agri-search.js")>("../../src/graphs/farmer/agri-search.js")).searchAgriCorpus;
 const { productionTools } = await import("../../src/graphs/farmer/production-tools.js");
@@ -40,7 +48,7 @@ describe("searchAgriCorpus", () => {
   it("returns cited blocks with at most three images and one video", async () => {
     const outcome = await realSearch("කෙසෙල් පළිබෝධ පාලනය", need("banana"), undefined, deps([
       hit(1, 0.62, { image_urls: ["https://cdn/a.png", "https://cdn/b.png"] }),
-      hit(2, 0.58, { image_urls: ["https://cdn/c.png", "https://cdn/d.png"], video_url: "https://www.youtube.com/watch?v=x", thumbnail_url: "https://i.ytimg.com/vi/x/hqdefault.jpg" }),
+      hit(2, 0.58, { image_urls: ["https://cdn/c.png", "https://cdn/d.png"], video_url: "https://www.youtube.com/watch?v=x", thumbnail_url: "https://i.ytimg.com/vi/x/hqdefault.jpg", video_duration_seconds: 95 }),
       hit(3, 0.5, { video_url: "https://www.youtube.com/watch?v=y" }),
       hit(4, 0.49, {}),
     ]));
@@ -50,7 +58,12 @@ describe("searchAgriCorpus", () => {
     expect(outcome.blocks[0]).toMatchObject({ id: "agri:1", url: "https://slgap.doa.gov.lk/files/Banana%20Guide.pdf", source: "DOA SL-GAP", relevanceType: "direct" });
     expect(outcome.blocks.flatMap((block) => block.image_urls ?? [])).toEqual(["https://cdn/a.png", "https://cdn/b.png", "https://cdn/c.png"]);
     expect(outcome.blocks.filter((block) => block.video_url)).toHaveLength(1);
-    expect(outcome.blocks[1].video_url).toBe("https://www.youtube.com/watch?v=x");
+    expect(outcome.blocks[1]).toMatchObject({
+      video_url: "https://www.youtube.com/watch?v=x",
+      video_title: "කෙසෙල් වගාව",
+      thumbnail_url: "https://i.ytimg.com/vi/x/hqdefault.jpg",
+      video_duration_seconds: 95,
+    });
   });
 
   it("falls back when the best blended score is under 0.35", async () => {
@@ -76,6 +89,20 @@ describe("searchAgriCorpus", () => {
 
     await realSearch("how to store grain", undefined, undefined, { embedQuery: async () => [1], match });
     expect(match.mock.calls[1][2]).toBe(8);
+  });
+
+  it("passes supported filters to match_documents for pest and current-warning searches", async () => {
+    const match = vi.fn(async () => []);
+    const filteredDeps: AgriSearchDeps = { embedQuery: async () => [1], match, now: () => Date.parse("2026-12-20T06:00:00Z") };
+    await realSearch("කෙසෙල් කුඩිත්තන් පාලනය", need("banana"), undefined, filteredDeps);
+    expect(match.mock.calls[0][3]).toMatchObject({ crop: "banana" });
+
+    await realSearch("is there a landslide warning today in Badulla", { ...need(undefined, "Badulla"), task: "weather" }, undefined, filteredDeps);
+    expect(match.mock.calls[1][3]).toMatchObject({
+      doc_type: "disaster_warning",
+      district: "Badulla",
+      published_after: "2026-12-13",
+    });
   });
 
   it("shows only pictures of the pest the farmer asked about", async () => {
@@ -108,6 +135,17 @@ describe("searchAgriCorpus", () => {
     expect(outcome).toMatchObject({ kind: "fallback", reason: "FRESH_DATA_NEEDED" });
   });
 
+  it("excludes a warning that expired recently even when it was issued within 72 hours", async () => {
+    const recentlyExpired = hit(9, 0.7, {
+      doc_type: "disaster_warning",
+      crop: null,
+      issued_at: "2026-12-20T04:00:00Z",
+      valid_until: "2026-12-20T05:00:00Z",
+    });
+    const outcome = await realSearch("is there a landslide warning today in Badulla", undefined, undefined, deps([recentlyExpired]));
+    expect(outcome).toMatchObject({ kind: "fallback", reason: "FRESH_DATA_NEEDED" });
+  });
+
   it("answers a current-conditions question from a warning that is still valid", async () => {
     const live = hit(9, 0.7, { doc_type: "disaster_warning", crop: null, issued_at: "2026-12-20T00:00:00Z", valid_until: "2026-12-21T00:00:00Z" });
     const outcome = await realSearch("is there a landslide warning today in Badulla", undefined, undefined, deps([live]));
@@ -136,15 +174,54 @@ describe("search_rag tool", () => {
   it("answers from the vector corpus first and passes image and video URLs through", async () => {
     mocks.corpus.mockResolvedValue({
       kind: "hit", topScore: 0.6,
-      blocks: [{ id: "agri:1", title: "කෙසෙල් වගාව — පළිබෝධ", source: "DOA SL-GAP", text: "ගොබ ගුල්ලා පාලනය", url: "https://slgap.doa.gov.lk/a.pdf", relevanceType: "direct", image_urls: ["https://cdn/agri-images/slgap/a/1.png"], video_url: "https://www.youtube.com/watch?v=x" }],
+      blocks: [{ id: "agri:1", title: "කෙසෙල් වගාව — පළිබෝධ", source: "DOA SL-GAP", text: "ගොබ ගුල්ලා පාලනය", url: "https://slgap.doa.gov.lk/a.pdf", relevanceType: "direct", image_urls: ["https://cdn/agri-images/slgap/a/1.png"], video_url: "https://www.youtube.com/watch?v=x", video_title: "කෙසෙල් ගොවිතැන", thumbnail_url: "https://i.ytimg.com/vi/x/hqdefault.jpg", video_duration_seconds: 120 }],
     });
     const envelope = await productionTools.call("search_rag", { query: "කෙසෙල් පළිබෝධ" }, ctx("කෙසෙල් පළිබෝධ පාලනය 1", "banana"));
     expect(envelope.status).toBe("OK");
     expect(envelope.evidenceRefs).toEqual(["agri:1"]);
     expect(mocks.ragSearch).not.toHaveBeenCalled();
     const blocks = (envelope.data as { blocks: Array<Record<string, unknown>> }).blocks;
-    expect(blocks[0]).toMatchObject({ url: "https://slgap.doa.gov.lk/a.pdf", image_urls: ["https://cdn/agri-images/slgap/a/1.png"], video_url: "https://www.youtube.com/watch?v=x" });
+    expect(blocks[0]).toMatchObject({
+      url: "https://slgap.doa.gov.lk/a.pdf",
+      image_urls: ["https://cdn/agri-images/slgap/a/1.png"],
+      video_url: "https://www.youtube.com/watch?v=x",
+      video_title: "කෙසෙල් ගොවිතැන",
+      thumbnail_url: "https://i.ytimg.com/vi/x/hqdefault.jpg",
+      video_duration_seconds: 120,
+    });
     expect([...imageUrlsIn(envelope.data)]).toEqual(["https://cdn/agri-images/slgap/a/1.png"]);
+  });
+
+  it("adds only active corpus warnings for the resolved weather district", async () => {
+    const now = Date.now();
+    mocks.corpus.mockResolvedValue({
+      kind: "hit", topScore: 0.7,
+      blocks: [
+        { id: "agri:active", title: "Landslide warning", url: "https://nbro.gov.lk/warning.pdf", district: "Badulla", event_type: "landslide_warning", issued_at: new Date(now - 3600_000).toISOString(), valid_until: new Date(now + 3600_000).toISOString() },
+        { id: "agri:expired", title: "Expired flood warning", url: "https://dmc.gov.lk/old.pdf", district: "Badulla", event_type: "flood_warning", issued_at: new Date(now - 2 * 3600_000).toISOString(), valid_until: new Date(now - 3600_000).toISOString() },
+      ],
+    });
+    const envelope = await productionTools.call("get_weather_data", { location: "Badulla" }, ctx("weather in Badulla"));
+    expect(envelope.status).toBe("OK");
+    const data = envelope.data as { activeWarnings: Array<Record<string, unknown>> };
+    expect(data.activeWarnings).toHaveLength(1);
+    expect(data.activeWarnings[0]).toMatchObject({
+      title: "Landslide warning",
+      district: "Badulla",
+      source_url: "https://nbro.gov.lk/warning.pdf",
+    });
+    expect(mocks.corpus).toHaveBeenCalledWith(
+      expect.stringContaining("Badulla"),
+      expect.objectContaining({ district: "Badulla" }),
+      undefined,
+    );
+  });
+
+  it("omits the warning section when the corpus has no active warning match", async () => {
+    mocks.corpus.mockResolvedValue({ kind: "fallback", reason: "FRESH_DATA_NEEDED" });
+    const envelope = await productionTools.call("get_weather_data", { location: "Badulla" }, ctx("weather in Badulla"));
+    expect(envelope.status).toBe("OK");
+    expect(envelope.data).not.toHaveProperty("activeWarnings");
   });
 
   it("falls back to the existing archive search and records why", async () => {

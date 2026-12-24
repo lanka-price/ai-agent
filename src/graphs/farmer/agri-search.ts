@@ -20,7 +20,13 @@ export interface AgriBlock {
   relevanceType: JudgedRelevance["relevanceType"];
   image_urls?: string[];
   video_url?: string;
+  video_title?: string;
+  thumbnail_url?: string;
   published_date?: string;
+  doc_type?: string;
+  district?: string;
+  event_type?: string;
+  severity?: "low" | "moderate" | "high" | "critical" | null;
   issued_at?: string;
   valid_until?: string;
   quality?: string;
@@ -34,7 +40,6 @@ export type AgriSearchOutcome =
 export const AGRI_MIN_SCORE = 0.35;
 const MAX_BLOCKS = 3;
 const MAX_IMAGES = 3;
-const FRESH_WARNING_MS = 72 * 3600_000;
 const TEXT_LIMIT = 480;
 
 const WANTS_FRESH = /\b(?:today|tonight|tomorrow|now|right now|current(?:ly)?|latest|this week|at the moment)\b|අද|හෙට|දැන්|මේ\s?දින|මේ\s?සතියේ|இன்று|நாளை|தற்போது|இப்போது/iu;
@@ -52,9 +57,8 @@ function sameDistrict(a: string, b: string): boolean {
 
 function isFreshWarning(hit: AgriMatch, now: number): boolean {
   if (hit.metadata.doc_type !== "disaster_warning") return false;
-  const issued = Date.parse(hit.metadata.issued_at ?? hit.metadata.published_date ?? "");
   const until = Date.parse(hit.metadata.valid_until ?? "");
-  return (Number.isFinite(until) && until >= now) || (Number.isFinite(issued) && now - issued <= FRESH_WARNING_MS);
+  return Number.isFinite(until) && until >= now;
 }
 
 /**
@@ -71,10 +75,20 @@ export async function searchAgriCorpus(
   const asked = `${query} ${need?.originalMessage ?? ""}`;
   if (PRICE.test(asked)) return { kind: "fallback", reason: "PRICE_QUESTION" };
   const crop = detectCrop(need?.crop, query);
+  const askedTopics = pestTopics(asked);
+  const now = (deps.now ?? Date.now)();
+  const wantsConditions = CONDITIONS.test(asked) && (WANTS_FRESH.test(asked) || /\b(?:warning|alert)\b|අනතුරු|எச்சரிக்கை/iu.test(asked));
+  const filter: AgriMatchFilter = {};
+  if (wantsConditions) {
+    filter.doc_type = "disaster_warning";
+    filter.published_after = new Date(now - 7 * 24 * 3600_000).toISOString().slice(0, 10);
+    if (need?.district) filter.district = need.district;
+  }
+  if (askedTopics.length && crop) filter.crop = crop;
   let hits: AgriMatch[];
   try {
     // Other crops' chunks can share the farmer's words; a wider pool leaves room after the crop gate.
-    hits = await deps.match(await deps.embedQuery(query), query, crop ? 24 : 8);
+    hits = await deps.match(await deps.embedQuery(query), query, crop ? 24 : 8, filter);
   } catch (error) {
     logger.warn({ error: error instanceof Error ? error.message.slice(0, 200) : String(error) }, "Agri corpus search unavailable");
     return { kind: "fallback", reason: "UNAVAILABLE" };
@@ -87,8 +101,6 @@ export async function searchAgriCorpus(
   if (need?.district) hits = hits.filter((hit) => !hit.metadata.district || sameDistrict(hit.metadata.district, need.district!));
   if (!hits.length) return { kind: "fallback", reason: "NO_MATCH_FOR_CROP", topScore };
 
-  const now = (deps.now ?? Date.now)();
-  const wantsConditions = CONDITIONS.test(asked) && (WANTS_FRESH.test(asked) || /\b(?:warning|alert)\b|අනතුරු|எச்சரிக்கை/iu.test(asked));
   if (wantsConditions) {
     // An expired warning is history, not a forecast.
     hits = hits.filter((hit) => hit.metadata.doc_type !== "disaster_warning" || isFreshWarning(hit, now));
@@ -119,7 +131,6 @@ export async function searchAgriCorpus(
 
   // A picture of another pest misleads more than no picture: when the farmer names a pest or disease,
   // only pictures tagged with it are shown.
-  const askedTopics = pestTopics(asked);
   const shows = (meta: AgriMatch["metadata"], index: number) =>
     !askedTopics.length || (meta.image_topics?.[index] ?? "").split(",").some((topic) => askedTopics.includes(topic));
   let imageBudget = MAX_IMAGES;
@@ -140,8 +151,17 @@ export async function searchAgriCorpus(
       url: meta.source_url,
       relevanceType: relevance.get(`agri:${hit.id}`) ?? (crop && meta.crop === crop ? "direct" : "supporting"),
       ...(pictures.length ? { image_urls: pictures } : {}),
-      ...(video ? { video_url: video } : {}),
+      ...(video ? {
+        video_url: video,
+        video_title: meta.doc_title,
+        ...(meta.video_duration_seconds ? { video_duration_seconds: meta.video_duration_seconds } : {}),
+        ...(meta.thumbnail_url ? { thumbnail_url: meta.thumbnail_url } : {}),
+      } : {}),
       ...(meta.published_date ? { published_date: meta.published_date } : {}),
+      ...(meta.doc_type ? { doc_type: meta.doc_type } : {}),
+      ...(meta.district ? { district: meta.district } : {}),
+      ...(meta.event_type ? { event_type: meta.event_type } : {}),
+      ...(meta.severity !== undefined ? { severity: meta.severity } : {}),
       ...(meta.issued_at ? { issued_at: meta.issued_at } : {}),
       ...(meta.valid_until ? { valid_until: meta.valid_until } : {}),
       ...(meta.quality && meta.quality !== "ok" ? { quality: meta.quality } : {}),
