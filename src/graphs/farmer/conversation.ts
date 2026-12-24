@@ -97,6 +97,23 @@ export function clearConversationForTests(): void {
 }
 
 /**
+ * Durable-memory support (see src/graphs/farmer/session-memory.ts): the live focus entry exactly
+ * as held in memory, with its own absolute expiry — not a copy with a refreshed TTL.
+ */
+export function snapshotFocus(sessionId: string | undefined): { focus: ConversationFocus; expiresAt: number } | undefined {
+  if (!sessionId) return undefined;
+  const entry = memory.get(sessionId);
+  if (!entry || entry.expires <= Date.now()) return undefined;
+  return { focus: entry.focus, expiresAt: entry.expires };
+}
+
+/** Restores a focus entry loaded from the durable store, keeping its original absolute expiry. */
+export function restoreFocus(sessionId: string, focus: ConversationFocus, expiresAt: number): void {
+  if (expiresAt <= Date.now()) return;
+  memory.set(sessionId, { focus, expires: expiresAt });
+}
+
+/**
  * The open card and the previous turn name a record. They are not a price observation.
  * An explicit crop or a cultivation question wins over the card.
  */
