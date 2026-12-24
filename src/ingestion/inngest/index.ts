@@ -5,6 +5,8 @@ import { logger } from "../../observability/logger.js";
 import { IngestionRequest, PersistentIngestionService, safeError } from "../service.js";
 import { FetchResult } from "../../search/fetch/engine.js";
 import { startIngestion } from "../schedule.js";
+import { SupabaseAgriRepository } from "../../repositories/supabase_agri_repository.js";
+import { warnForStaleSources } from "../health.js";
 
 type StepFetchResult = Omit<FetchResult, "body"> & { bodyBase64?: string };
 
@@ -138,4 +140,14 @@ export const agriWeeklyRefresh = inngest.createFunction(
   async () => (config.agriWeeklyCronEnabled ? startIngestion("weekly") : { started: false, reason: "AGRI_WEEKLY_CRON_ENABLED is off" })
 );
 
-export const ingestionFunctions = [ingestSourceDocument, refreshSourceRegistry, reindexSourceDocument, agriDisasterRefresh, agriWeeklyRefresh];
+export const agriIngestionHealthcheck = inngest.createFunction(
+  { id: "agri-ingestion-healthcheck", retries: 0 },
+  { cron: "TZ=Asia/Colombo 0 3 * * *" },
+  async () => {
+    const states = await new SupabaseAgriRepository().getStates();
+    warnForStaleSources(states, (details, message) => logger.warn(details, message));
+    return { checked: states.length };
+  }
+);
+
+export const ingestionFunctions = [ingestSourceDocument, refreshSourceRegistry, reindexSourceDocument, agriDisasterRefresh, agriWeeklyRefresh, agriIngestionHealthcheck];

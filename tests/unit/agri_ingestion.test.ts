@@ -158,6 +158,8 @@ describe("disaster bulletins", () => {
     expect(events[0].content).toContain("Level 2 (Amber)");
     expect(events[0].content).toContain("Haliela, Passara");
     expect(events[0].metadata.valid_until).toBe(slTime(2026, 12, 21, 16, 0));
+    expect(events[0].metadata.severity).toBe("moderate");
+    expect(events[1].metadata.severity).toBe("low");
     for (const event of events) expect(event.content.length).toBeLessThanOrEqual(EVENT_MAX_CHARS);
   });
 
@@ -196,7 +198,19 @@ describe("disaster bulletins", () => {
     const events = parseWeatherBulletin(text, "https://www.dmc.gov.lk/m.pdf", "Weather Forecast", slTime(2026, 12, 20));
     expect(events.length).toBeGreaterThan(1);
     expect(events[0].metadata.issued_at).toBe(slTime(2026, 12, 20, 5, 30));
+    expect(events[0].metadata.severity).toBeNull();
+    expect(events[0].metadata.district).toBeNull();
     for (const event of events) expect(event.content.length).toBeLessThanOrEqual(EVENT_MAX_CHARS);
+  });
+
+  it("extracts a single named district and explicit severity from a weather bulletin", () => {
+    const text = [
+      "WEATHER FORECAST FOR 20 DECEMBER 2026",
+      "Heavy rain is expected in Badulla district during the evening.",
+    ].join("\n");
+    const [event] = parseWeatherBulletin(text, "https://www.dmc.gov.lk/m.pdf", "Weather Advisory", slTime(2026, 12, 20));
+    expect(event.metadata.district).toBe("Badulla");
+    expect(event.metadata.severity).toBe("high");
   });
 
   it("lists report PDFs with their dates", () => {
