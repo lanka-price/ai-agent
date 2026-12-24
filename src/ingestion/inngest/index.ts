@@ -9,7 +9,7 @@ import { SupabaseAgriRepository } from "../../repositories/supabase_agri_reposit
 import { warnForStaleSources } from "../health.js";
 import { cleanupExpiredSessionMemory } from "../../graphs/farmer/session-memory.js";
 
-type StepFetchResult = Omit<FetchResult> & { bodyBase64?: string };
+type StepFetchResult = Omit<FetchResult, "body"> & { bodyBase64?: string };
 
 function serializeFetch(result: FetchResult): StepFetchResult {
   const { body, ...rest } = result;
@@ -66,7 +66,7 @@ export const ingestSourceDocument = inngest.createFunction(
         documentId = input.documentId;
         await service.repo.updateRun(request.runId, { status: "PERSISTING", stage: "PERSISTING", documentId, contentHash: input.contentHash });
         await service.repo.upsertSource(source);
-        const prepared = service.repo.prepareDocument(input);
+        const prepared = await service.repo.prepareDocument(input);
         return { source, input, prepared };
       });
       documentId = persistence.input.documentId;
@@ -77,7 +77,7 @@ export const ingestSourceDocument = inngest.createFunction(
         return { runId: request.runId, documentId, revisionId: persistence.prepared.revisionId, status: "SKIPPED_UNCHANGED", chunks: 0 };
       }
       stage = "CHUNKING";
-      const chunks = await step.run("chunk", () => service.chunks(normalizedParsed));
+      const chunks = await step.run("chunk", async () => service.chunks(normalizedParsed));
       if (!chunks.length) throw new Error("PARSE_FAILED: document produced no chunks");
       stage = "EMBEDDING";
       const embeddings = await step.run("embed", () => service.embed(request, chunks));
