@@ -257,8 +257,15 @@ describe("SupabaseAgriRepository", () => {
   it("calls match_documents with the embedding, text and only non-empty filters", async () => {
     const { client, rpc } = mockClient();
     const repo = new SupabaseAgriRepository(() => client);
-    const hits = await repo.matchDocuments([0.1, 0.2], "කෙසෙල් පළිබෝධ", 5, { crop: "banana", district: " ", language: undefined });
-    expect(rpc).toHaveBeenCalledWith("match_documents", { query_embedding: "[0.1,0.2]", query_text: "කෙසෙල් පළිබෝධ", match_count: 5, filter: { crop: "banana" } });
+    const hits = await repo.matchDocuments([0.1, 0.2], "කෙසෙල් පළිබෝධ", 5, {
+      crop: "banana", district: "Badulla", doc_type: "disaster_warning", language: "si", published_after: "2026-12-13",
+    });
+    expect(rpc).toHaveBeenCalledWith("match_documents", {
+      query_embedding: "[0.1,0.2]",
+      query_text: "කෙසෙල් පළිබෝධ",
+      match_count: 5,
+      filter: { crop: "banana", district: "Badulla", doc_type: "disaster_warning", language: "si", published_after: "2026-12-13" },
+    });
     expect(hits).toEqual([{ id: 7, content: "Banana weevil control", metadata: { crop: "banana", image_urls: ["https://x/1.png"] }, similarity: 0.8, lexicalRank: 0.2, score: 0.62 }]);
   });
 

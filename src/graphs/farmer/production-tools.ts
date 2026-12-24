@@ -420,9 +420,46 @@ export const productionTools: FarmerTools = {
           };
         }
         case "get_weather_data": {
-          const result = await WeatherTool.getWeatherData({ location: String(args.location), daysBack: 7 });
+          const location = String(args.location);
+          const result = await WeatherTool.getWeatherData({ location, daysBack: 7 });
           if (result.status !== "OK" || !result.current) {
             return { status: "UNAVAILABLE", warnings: [result.message], nextActions: ["discover_sources for official seasonal guidance", "do not invent rainfall"], meta: { tool: name, latencyMs: 0 } };
+          }
+          const district = resolvePlace(location)?.district ?? districtFrom(ctx.prior);
+          let activeWarnings: Array<{
+            event_type?: string;
+            district?: string;
+            severity?: "low" | "moderate" | "high" | "critical" | null;
+            issued_at?: string;
+            valid_until?: string;
+            title: string;
+            source_url: string;
+          }> = [];
+          if (district) {
+            const query = `active disaster warnings weather flood landslide ${district}`;
+            const warningNeed: RetrievalNeed = {
+              ...(ctx.need ?? { task: "weather", query, informationNeeds: ["active disaster warnings"], originalMessage: query }),
+              district,
+              query,
+              originalMessage: query,
+            };
+            const warnings = await searchAgriCorpus(query, warningNeed, ctx.judgeEvidence);
+            if (warnings.kind === "hit") {
+              const now = Date.now();
+              activeWarnings = warnings.blocks.flatMap((block) => {
+                const validUntil = Date.parse(block.valid_until ?? "");
+                if (!Number.isFinite(validUntil) || validUntil < now) return [];
+                return [{
+                  event_type: block.event_type,
+                  district: block.district,
+                  severity: block.severity,
+                  issued_at: block.issued_at,
+                  valid_until: block.valid_until,
+                  title: block.title,
+                  source_url: block.url,
+                }];
+              });
+            }
           }
           return {
             status: "OK",
@@ -434,8 +471,9 @@ export const productionTools: FarmerTools = {
               ...(result.current.temperatureC !== undefined ? { temperatureC: result.current.temperatureC } : {}),
               ...(result.current.humidityPct !== undefined ? { humidityPct: result.current.humidityPct } : {}),
               ...(result.current.rainfallMm !== undefined ? { rainfallMm: result.current.rainfallMm } : {}),
+              ...(activeWarnings.length ? { activeWarnings } : {}),
             },
-            evidenceRefs: [`weather:${result.current.location}`],
+            evidenceRefs: [`weather:${result.current.location}`, ...activeWarnings.map((warning) => `warning:${warning.source_url}`)],
             meta: { tool: name, latencyMs: 0 },
           };
         }

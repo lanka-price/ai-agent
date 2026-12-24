@@ -2,7 +2,7 @@ import type { Claim } from "../../schemas/claim.js";
 import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
 import { unitsFromRecords, type EvidenceUnit } from "./evidence-scope.js";
 import { verifyAtomicClaims, type AtomicClaim, type ClaimDecision } from "../../claims/atomic.js";
-import { answerText, imageUrlsIn, type CheckedAnswer } from "./presentation.js";
+import { answerText, imageUrlsIn, videoMetadataIn, type CheckedAnswer } from "./presentation.js";
 import { resetSemanticUsage, sameRecordEntailment, semanticEligible, semanticUsage } from "../../claims/semantic.js";
 import { isPriceFacts, officialPriceSentence, priceClaim, type PriceFacts } from "./price-answer.js";
 import { pestTopics } from "../../ingestion/pest-topics.js";
@@ -485,11 +485,16 @@ export async function groundPresentation(
   // A picture is held to where it came from, not to the sentences beside it: one a tool returned stays even
   // when every line of text around it is removed.
   const fromTools = imageUrlsIn(records.map((record) => record.envelope.data));
+  const videoMetadata = videoMetadataIn(records.map((record) => record.envelope.data));
   const checked: CheckedAnswer = {
     ...answer,
     summary,
     sections,
     images: answer.images.filter((image) => fromTools.has(image.url)),
+    videos: (answer.videos ?? []).flatMap((video) => {
+      const source = videoMetadata.get(video.url);
+      return source ? [{ url: video.url, ...source }] : [];
+    }).slice(0, 2),
     limitations: answer.limitations.filter((line) => sentences(line).every((sentence) => unsupportedIn(sentence, ctx).length === 0)),
   };
   const text = answerText(checked);

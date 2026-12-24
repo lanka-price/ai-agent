@@ -203,7 +203,7 @@ export const AnswerResponseSchema = z.object({
   limitations: z.array(z.string()).optional(),
   usedTools: z.array(z.string()).optional(),
   report: z.array(z.object({
-    type: z.enum(["text", "metric", "table", "evidence", "image", "warning"]),
+    type: z.enum(["text", "metric", "table", "evidence", "image", "video", "warning"]),
     text: z.string().optional(),
     label: z.string().optional(),
     value: z.string().optional(),
@@ -214,6 +214,8 @@ export const AnswerResponseSchema = z.object({
     source: z.string().optional(),
     url: z.string().optional(),
     caption: z.string().optional(),
+    thumbnail_url: z.string().optional(),
+    duration: z.number().optional(),
     page: z.union([z.string(), z.number()]).optional(),
   })).optional(),
   dataFreshness: z.string().optional(),

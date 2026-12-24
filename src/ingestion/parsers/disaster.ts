@@ -42,6 +42,19 @@ function clip(text: string): string {
   return `${clean.slice(0, cut > 200 ? cut : EVENT_MAX_CHARS - 1)}…`;
 }
 
+function severityFrom(text: string): "low" | "moderate" | "high" | "critical" | null {
+  if (/\b(?:level\s*3|red|critical|major flood|evacuat(?:e|ion)|extreme)\b/i.test(text)) return "critical";
+  if (/\b(?:level\s*2|amber|moderate)\b/i.test(text)) return "moderate";
+  if (/\b(?:high|minor flood|heavy rain|severe|alert)\b/i.test(text)) return "high";
+  if (/\b(?:level\s*1|yellow|normal|low|watch|be watchful)\b/i.test(text)) return "low";
+  return null;
+}
+
+function districtIn(text: string): string | null {
+  const found = DISTRICTS.filter((district) => new RegExp(`\\b${district.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text));
+  return found.length === 1 ? found[0] : null;
+}
+
 /** Packs whole sentences into parts of at most `max` characters after the prefix. */
 function sentenceParts(prefix: string, text: string, max = EVENT_MAX_CHARS): string[] {
   const sentences = text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s+(?=[A-Z])/);
@@ -111,7 +124,7 @@ export function parseLandslideReport(text: string, sourceUrl: string): EventChun
       content,
       metadata: {
         event_key: `landslide:${slug(block.district)}`, event_type: "landslide_warning", issued_at: issuedAt, valid_until: validUntil,
-        district: block.district, source_url: sourceUrl, doc_title: `NBRO landslide early warning ${id ?? ""}`.trim(),
+        district: block.district, severity: severityFrom(names[level]), source_url: sourceUrl, doc_title: `NBRO landslide early warning ${id ?? ""}`.trim(),
       },
     });
   }
@@ -148,7 +161,7 @@ export function parseSituationReport(text: string, sourceUrl: string, fallbackIs
       content,
       metadata: {
         event_key: `situation:${slug(district)}`, event_type: "disaster_situation", issued_at: issuedAt, valid_until: addHours(issuedAt, 36),
-        district, source_url: sourceUrl, doc_title: `DMC situation report ${day}`,
+        district, severity: null, source_url: sourceUrl, doc_title: `DMC situation report ${day}`,
       },
     });
   }
@@ -177,7 +190,7 @@ export function parseWaterLevelReport(text: string, sourceUrl: string, fallbackI
       content,
       metadata: {
         event_key: `water:${slug(station)}`, event_type: remark === "Normal" ? "water_level" : "flood_warning", issued_at: issuedAt,
-        valid_until: addHours(issuedAt, 24), source_url: sourceUrl, doc_title: `Water level and rainfall ${stamp}`,
+        valid_until: addHours(issuedAt, 24), severity: severityFrom(remark), source_url: sourceUrl, doc_title: `Water level and rainfall ${stamp}`,
       },
     });
   }
@@ -229,7 +242,8 @@ export function parseWeatherBulletin(text: string, sourceUrl: string, title: str
         content: part,
         metadata: {
           event_key: `${kind}:${sea ? "sea" : "land"}:${events.length + 1}`, event_type: advisory ? "weather_advisory" : "weather_forecast",
-          issued_at: issuedAt, valid_until: validUntil, source_url: sourceUrl, doc_title: title,
+          issued_at: issuedAt, valid_until: validUntil, severity: severityFrom(`${title} ${section.heading} ${body}`),
+          district: districtIn(`${section.heading} ${body}`), source_url: sourceUrl, doc_title: title,
         },
       });
     }

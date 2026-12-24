@@ -29,6 +29,7 @@ export interface AgriChunkMetadata {
   quality?: ChunkQuality;
   ocr_confidence?: number;
   video_url?: string;
+  video_duration_seconds?: number;
   thumbnail_url?: string;
   channel?: string;
   /** Disaster warnings: one live row set per event type and place. */
@@ -36,6 +37,7 @@ export interface AgriChunkMetadata {
   event_type?: string;
   issued_at?: string;
   valid_until?: string;
+  severity?: "low" | "moderate" | "high" | "critical" | null;
 }
 
 export interface Section {

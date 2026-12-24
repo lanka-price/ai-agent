@@ -154,6 +154,17 @@ export class SupabaseAgriRepository {
     return { source, lastRunAt: data.last_run_at ?? undefined, lastSuccessAt: data.last_success_at ?? undefined, lastStats: data.last_stats ?? {} };
   }
 
+  public async getStates(): Promise<IngestionState[]> {
+    const { data, error } = await this.client.from("ingestion_state").select("*");
+    if (error) failed("INGESTION_STATE_READ_FAILED", error);
+    return (data ?? []).map((row) => ({
+      source: String(row.source),
+      lastRunAt: row.last_run_at ?? undefined,
+      lastSuccessAt: row.last_success_at ?? undefined,
+      lastStats: row.last_stats ?? {},
+    }));
+  }
+
   public async saveState(state: IngestionState): Promise<void> {
     const row: Record<string, unknown> = { source: state.source, updated_at: new Date().toISOString() };
     if (state.lastRunAt) row.last_run_at = state.lastRunAt;

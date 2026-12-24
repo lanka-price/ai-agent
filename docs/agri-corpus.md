@@ -2,7 +2,7 @@
 
 `search_rag` answers farming questions from a Supabase vector corpus first and falls back to the
 older `document_chunks` archive. The corpus is filled by an offline ingestion CLI. Nothing here touches
-the price lane, the LangGraph flow, `verify.ts` or `prompt.ts`.
+the price lane, the LangGraph flow, dose/price/date verification in `verify.ts`, or `prompt.ts`.
 
 ## Storage
 
@@ -18,8 +18,8 @@ Migrations: `docs/sql/70_agri_documents.sql`, then `docs/sql/71_agri_match_lexic
 Chunk metadata: `source_name, source_url, doc_title, crop, district, language (si|ta|en), published_date,
 doc_type (guide|research|disaster_warning|textbook|video_transcript|product_guide), image_urls[]`, plus
 `section`, `page`, `chunk_index`, `quality` (`ok`, `low_ocr_confidence`, `garbled_text_layer`) and, for
-videos, `video_url`, `channel`, `thumbnail_url`. Disaster rows add `event_key`, `event_type`, `issued_at`,
-`valid_until`.
+videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disaster rows add `event_key`, `event_type`, `issued_at`,
+`valid_until`, `severity` (`low|moderate|high|critical|null`).
 
 ## Pipeline (`src/ingestion/`)
 
@@ -29,20 +29,20 @@ videos, `video_url`, `channel`, `thumbnail_url`. Disaster rows add `event_key`, 
 | `parsers/html.ts` | Readability-style main-content extraction (cheerio), headings → sections, images per section. |
 | `parsers/pdf.ts` | poppler `pdftohtml -xml` per 15-page batch, FM legacy Sinhala font conversion (`parsers/fm-sinhala.ts`), running header/footer removal, heading detection, `pdfimages` extraction. pdf.js fallback if poppler is missing. |
 | `parsers/ocr.ts` | Scanned or garbled pages: `pdftoppm` 300 dpi → tesseract.js `sin+eng` (`tam` for Tamil). Pages under confidence 60 are flagged `low_ocr_confidence`. |
-| `parsers/disaster.ts` | DMC landslide (NBRO), situation, water-level and Met forecast/advisory PDFs → one event per district/station, ≤ 300 characters. |
+| `parsers/disaster.ts` | DMC landslide (NBRO), situation, water-level and Met forecast/advisory PDFs → one event per district/station, ≤ 300 characters, normalized severity when present, and district for single-district weather text. |
 | `parsers/youtube.ts` | YouTube Data API search + Gemini transcription from the video URL. |
 | `chunker.ts` | 500–800 characters, 100-character sentence-boundary overlap, heading-first, short sections merged. |
 | `embedder.ts` | `EMBEDDING_PROVIDER` adapter: Gemini `gemini-embedding-001` (768-d, unit-normalised, document/query task types) or Cohere. Token-per-minute budget, retries; a daily-quota error stops the run cleanly. |
 | `supabaseWriter.ts` | Per document: unchanged chunks keep their rows, new chunks are embedded and inserted in batches of 100, vanished chunks are deleted. Per event: a newer bulletin for the same `event_key` replaces the row; warnings 2 days past `valid_until` are removed. |
 | `pipeline.ts`, `sources.ts`, `cli.ts` | Source definitions, incremental runs, CLI. |
-| `schedule.ts`, `inngest/index.ts` | Inngest cron: disaster every 12 h, weekly sources Sunday 02:00 Asia/Colombo, each as a detached heap-capped CLI process with a PID lock. |
+| `schedule.ts`, `inngest/index.ts` | Inngest cron: disaster every 12 h, weekly sources Sunday 02:00 Asia/Colombo, plus a daily stale-source check (>48 h) that logs a warning with source, age, and last error. Ingestion runs as detached heap-capped CLI processes with PID locks. |
 
 ## Sources
 
 | Key | What | Notes |
 |-----|------|-------|
 | `slgap` | DOA SL-GAP farmer guides and codes of practice (PDF) | Application forms and record books are skipped. |
-| `doa` | doa.gov.lk pages for paddy (RRDI pest, disease, weed, fertilizer, variety pages), onion, beans, banana | The 18 `read_crop_guide` crops are not re-crawled. Read via the WordPress REST API; "under construction" stubs are skipped. Crawl-delay 5 s. |
+| `doa` | doa.gov.lk pages for paddy (RRDI pest, disease, weed, fertilizer, variety pages), onion, beans, banana | The 18 `read_crop_guide` crops are not re-crawled. Read via the WordPress REST API; "under construction" stubs are skipped. Crawl-delay 5 s. Existing banana page images can be tagged when captions identify aphids; there is no separate, verified DOA aphid-gallery source or coverage inventory. |
 | `disaster` | DMC situation reports, Met forecasts and advisories, NBRO landslide warnings, irrigation water levels | `alwaysReload`; freshness via `event_key` replacement and `valid_until`. |
 | `harti` | HARTI research reports (Sinhala), policy briefs, research reports since 2023 | First 24 pages per report; older HARTI reports are in the fallback archive. |
 | `textbooks` | Grade 10–11 Agriculture and Food Technology, Sinhala and Tamil (Educational Publications Department) | Long transfers stall, so books are fetched as 256 KB Range requests (a 6 MB book takes about 4 minutes). FM-font text; the Grade 10 Sinhala book gives about 465 chunks. |
@@ -59,6 +59,7 @@ videos, `video_url`, `channel`, `thumbnail_url`. Disaster rows add `event_key`, 
 - **NAICC books** (doa.gov.lk/naicc-books) are Google Drive links; Drive's robots.txt disallows `/uc` downloads.
 - **meteo.gov.lk** is a single-page app whose `/api/` is disallowed; the same bulletins come from the DMC mirror.
 - **NBRO** direct pages are not parsed; NBRO landslide warnings come through the DMC mirror.
+- Direct meteo/NBRO source discovery and saved real-page HTML parser fixtures remain unimplemented; their hostnames could not be resolved during this change, so no fixtures were fabricated.
 - **Grade 12–13 agriculture** is not on edupub.gov.lk; nie.lk and **CropLife Sri Lanka** block AI crawlers in robots.txt (`ai-train=no`, named AI bots disallowed), so both are left out. croplifesrilanka.com was also down (HTTP 522) when checked.
 - **JICA** is covered through the SAFE project site; openjicareport.jica.go.jp is not crawled.
 - **YouTube** search needs `YOUTUBE_API_KEY` (YouTube Data API v3 enabled). The Gemini key cannot call that API, and youtube.com robots.txt disallows scraping search results and caption tracks.
@@ -100,9 +101,10 @@ schema the model sees is unchanged.
 1. Price questions go straight to the archive path (`PRICE_QUESTION`).
 2. Embed the query, call `match_documents` for 8 hits, keep scores ≥ 0.35.
 3. Drop hits for another crop or district than the farmer named.
-4. Questions about current conditions (today, now, warning…) need a disaster warning that is still valid or under 72 h old; otherwise fall back (`FRESH_DATA_NEEDED`).
+4. Questions about current conditions (today, now, warning…) are filtered to recent disaster-warning documents and require a warning whose `valid_until` is still in the future; otherwise fall back (`FRESH_DATA_NEEDED`).
 5. The evidence judge (when available) drops background and irrelevant hits.
-6. Return up to 3 blocks in the usual envelope (`id agri:<row>`, `title`, `source`, `text`, `url`, `relevanceType`) plus `image_urls` (≤ 3 per answer), `video_url` (≤ 1), dates and quality.
+6. Return up to 3 blocks in the usual envelope (`id agri:<row>`, `title`, `source`, `text`, `url`, `relevanceType`) plus `image_urls` (≤ 3 per answer), `video_url`, `video_title`, `thumbnail_url`, duration metadata, dates and quality. Presented `videos[]` is capped at two and only tool-result video/thumbnail URLs pass provenance checks.
+7. `get_weather_data` adds active, non-expired corpus warnings for a resolved district after weather observations; if none match, the weather response has no warning section.
 
 Any fallback runs the previous RAG path unchanged and records the reason as `meta.corpusMiss`.
 Image URLs reach the answer through `presentation.ts`, which accepts `image_urls` keys.
@@ -112,4 +114,6 @@ Image URLs reach the answer through `presentation.ts`, which accepts `image_urls
 `tests/unit/agri_ingestion.test.ts` (chunker, robots, token budget, FM fonts, crops, disaster parsers,
 source helpers, migration safety), `tests/unit/agri_writer.test.ts` (writer idempotency and metadata,
 event replacement, repository with a mocked client, daily-quota stop), `tests/unit/agri_search.test.ts`
-(vector hit, fallbacks, image and video passthrough through `search_rag`).
+(vector hit, expiry filtering, RPC filters, active weather warnings and image/video passthrough through `search_rag`),
+`tests/unit/agri_images_verify.test.ts` (answer video bounds/provenance and pest provenance languages),
+and `tests/unit/agri_health.test.ts` (stale-source warning details).
