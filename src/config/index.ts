@@ -81,6 +81,13 @@ const configSchema = z.object({
   // a real evaluateCaseUnderstanding call when the observation set provably hasn't changed since
   // the last one. Default false until the A/B benchmark result is reviewed for this deployment.
   cropSkipUnchangedAssessment: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+  // Durable farmer conversation memory (docs/sql/72_agent_session_memory.sql): read-through/
+  // write-through persistence for the in-process conversation focus + research case, so a deploy
+  // or crash mid-conversation does not wipe what the agent remembers about the farmer's case.
+  // On by default: before the table is applied it costs one failed probe per process lifetime
+  // and then behaves exactly like the previous in-memory-only code (see
+  // src/graphs/farmer/session-memory.ts); set "false" to disable persistence entirely.
+  persistentSessionMemoryEnabled: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   // Provider budget circuit breaker: once this fraction of the assumed daily call budget has been
   // consumed (tracked in-process, per provider), new requests fail fast with
   // AI_CAPACITY_TEMPORARILY_UNAVAILABLE instead of making a doomed call. The Gemini free-tier
@@ -143,6 +150,7 @@ const parsed = configSchema.safeParse({
   publicCropSessionsPerHour: process.env.PUBLIC_CROP_SESSIONS_PER_HOUR,
   publicVisionRequestsPerHour: process.env.PUBLIC_VISION_REQUESTS_PER_HOUR,
   distributedRateLimitEnabled: process.env.DISTRIBUTED_RATE_LIMIT_ENABLED,
+  persistentSessionMemoryEnabled: process.env.PERSISTENT_SESSION_MEMORY_ENABLED,
   cropSkipUnchangedAssessment: process.env.CROP_SKIP_UNCHANGED_ASSESSMENT,
   assumedDailyModelCallBudget: process.env.ASSUMED_DAILY_MODEL_CALL_BUDGET,
   deepseekDailyModelCallBudget: process.env.DEEPSEEK_DAILY_MODEL_CALL_BUDGET,

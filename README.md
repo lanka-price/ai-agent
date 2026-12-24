@@ -53,6 +53,7 @@ npm run dev        # tsx watch
 | `EMBEDDING_PROVIDER` / `EMBEDDING_API_KEY` | Agri corpus embeddings (768-d; key defaults to `GEMINI_API_KEY`) |
 | `AGRI_INGEST_EMBEDDING_API_KEY` | Optional separate key for bulk ingestion |
 | `DISASTER_CRON_ENABLED` / `AGRI_WEEKLY_CRON_ENABLED` | Inngest cron for disaster (12 h) and weekly corpus refresh |
+| `PERSISTENT_SESSION_MEMORY_ENABLED` | Durable conversation focus + research case across restarts (docs/sql/72_agent_session_memory.sql); falls back to in-memory when the table is absent |
 | `YOUTUBE_API_KEY` | YouTube Data API key for the video source |
 
 Never commit `.env`.
