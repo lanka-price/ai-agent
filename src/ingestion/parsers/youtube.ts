@@ -12,6 +12,7 @@ export interface YoutubeVideo {
   url: string;
   title: string;
   channel: string;
+  channelId?: string;
   publishedAt: string;
   thumbnailUrl?: string;
   description: string;
@@ -32,8 +33,8 @@ async function getJson(fetcher: Fetch, url: string): Promise<Record<string, unkn
   const response = await fetcher(url);
   const body = await response.json() as Record<string, unknown>;
   if (response.status !== 200) {
-    const message = (body.error as { message?: string } | undefined)?.message ?? `HTTP_${response.status}`;
-    throw new Error(`YOUTUBE_DATA_API: ${message}`);
+    const reason = (body.error as { errors?: Array<{ reason?: string }> } | undefined)?.errors?.[0]?.reason;
+    throw new Error(`YOUTUBE_DATA_API: HTTP_${response.status}${reason && /^\w+$/.test(reason) ? ` ${reason}` : ""}`);
   }
   return body;
 }
@@ -42,15 +43,18 @@ async function getJson(fetcher: Fetch, url: string): Promise<Record<string, unkn
 export async function searchYoutube(
   apiKey: string,
   terms: string[],
-  options: { perTerm?: number; publishedAfter?: string; fetcher?: Fetch } = {},
+  options: { perTerm?: number; publishedAfter?: string; channelId?: string; fetcher?: Fetch } = {},
 ): Promise<YoutubeVideo[]> {
-  const fetcher: Fetch = options.fetcher ?? ((url) => fetch(url));
+  const fetcher: Fetch = options.fetcher ?? ((url) => fetch(url, { signal: AbortSignal.timeout(15_000) }));
   const ids = new Set<string>();
-  for (const term of terms) {
+  const searches = [...(options.channelId ? [{ channelId: options.channelId, term: "" }] : []), ...terms.map((term) => ({ term, channelId: undefined }))];
+  for (const { term, channelId } of searches) {
     const params = new URLSearchParams({
-      part: "snippet", type: "video", maxResults: String(options.perTerm ?? 10), q: term,
+      part: "snippet", type: "video", maxResults: String(options.perTerm ?? 10),
       relevanceLanguage: "si", regionCode: "LK", safeSearch: "strict", videoCaption: "closedCaption", key: apiKey,
     });
+    if (channelId) params.set("channelId", channelId);
+    if (term) params.set("q", term);
     if (options.publishedAfter) params.set("publishedAfter", `${options.publishedAfter}T00:00:00Z`);
     const body = await getJson(fetcher, `${DATA_API}/search?${params}`);
     for (const item of (body.items as Array<{ id?: { videoId?: string } }> | undefined) ?? []) {
@@ -63,6 +67,7 @@ export async function searchYoutube(
     const params = new URLSearchParams({ part: "snippet,contentDetails", id: list.slice(offset, offset + 50).join(","), key: apiKey });
     const body = await getJson(fetcher, `${DATA_API}/videos?${params}`);
     for (const item of (body.items as Array<Record<string, any>> | undefined) ?? []) {
+      if (!/^[\w-]{11}$/.test(item.id) || !ids.has(item.id)) continue;
       const snippet = item.snippet ?? {};
       const thumbs = snippet.thumbnails ?? {};
       videos.push({
@@ -70,8 +75,9 @@ export async function searchYoutube(
         url: `https://www.youtube.com/watch?v=${item.id}`,
         title: String(snippet.title ?? ""),
         channel: String(snippet.channelTitle ?? ""),
+        channelId: snippet.channelId,
         publishedAt: String(snippet.publishedAt ?? ""),
-        thumbnailUrl: (thumbs.high ?? thumbs.medium ?? thumbs.default)?.url,
+        thumbnailUrl: (thumbs.maxres ?? thumbs.standard ?? thumbs.high ?? thumbs.medium ?? thumbs.default)?.url,
         description: String(snippet.description ?? "").slice(0, 1000),
         durationSeconds: isoDurationSeconds(String(item.contentDetails?.duration ?? "")),
         hasCaptions: item.contentDetails?.caption === "true",
@@ -82,8 +88,33 @@ export async function searchYoutube(
 }
 
 const TRANSCRIBE_PROMPT = `Transcribe the speech in this Sri Lankan agriculture video in the language spoken (usually Sinhala, in Sinhala script).
-Write plain paragraphs only. Start a new paragraph with a short heading line when the topic changes (for example a pest, a fertilizer step, a planting stage).
-Do not translate, summarise, add timestamps, or describe music.`;
+Write plain paragraphs of spoken words only. Do not translate, summarise, add headings or timestamps, or describe music.
+If the speech is unavailable or unintelligible, return only NO_USABLE_TRANSCRIPT.`;
+
+/** Music, comedy and promo titles are not farming guidance however well they caption. */
+const ENTERTAINMENT_TITLE = /\b(?:song|music|comedy|funny|shorts?|vlogs?|trailer|movie|reaction|dj|remix|challenge)\b|ගීත|සංගීත|හාස්‍ය|චිත්‍රපට|வலைப்பதிவு|பாடல்|நகைச்சுவை/i;
+
+export function isEntertainmentTitle(title: string): boolean {
+  return ENTERTAINMENT_TITLE.test(title);
+}
+
+/** Official and educational channels first; commercial channels are kept, ranked behind them. */
+const OFFICIAL_CHANNEL = /(?:department of agriculture|\bdoa\b|krushi|agricultur|govt|government|extension|university|research institute|පොල්|කෘෂි|ගොවි|උපදේශ|වගාකරු|නිල)/i;
+
+export const DOA_KRUSHI_TV_CHANNEL_ID = "UCwqwTedFo7F-ZzirNV2iEOQ";
+
+export function preferOfficialChannels<T extends { channel: string; channelId?: string }>(videos: T[]): T[] {
+  const priority = (video: T) => video.channelId === DOA_KRUSHI_TV_CHANNEL_ID ? 2 : Number(OFFICIAL_CHANNEL.test(video.channel));
+  return [...videos].sort((a, b) => priority(b) - priority(a));
+}
+
+export function youtubeSkipReason(video: YoutubeVideo): string | undefined {
+  if (!video.title.trim() || !video.channel.trim() || !video.thumbnailUrl?.startsWith("https://") ||
+      !Number.isFinite(Date.parse(video.publishedAt))) return "incomplete metadata";
+  if (isEntertainmentTitle(video.title)) return "entertainment title";
+  if (!video.hasCaptions) return "no captions";
+  if (video.durationSeconds < 60 || video.durationSeconds > 1_200) return "duration outside 60s–1200s";
+}
 
 /** Heading lines are short and carry no sentence end; everything else is body text. */
 export function transcriptSections(transcript: string): Section[] {
@@ -105,7 +136,7 @@ export function transcriptSections(transcript: string): Section[] {
 }
 
 export async function transcribeYoutube(video: YoutubeVideo, apiKey: string, model: string, attempts = 3): Promise<ParsedAgriDocument | undefined> {
-  const client = new GoogleGenAI({ apiKey });
+  const client = new GoogleGenAI({ apiKey, httpOptions: { timeout: 90_000 } });
   let text = "";
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const response = await client.models.generateContent({
@@ -121,7 +152,12 @@ export async function transcribeYoutube(video: YoutubeVideo, apiKey: string, mod
     if (sawVideo) break;
     text = "";
   }
-  if (text.length < 200) return undefined;
+  return parseYoutubeTranscript(video, text);
+}
+
+export function parseYoutubeTranscript(video: YoutubeVideo, transcript: string): ParsedAgriDocument | undefined {
+  const text = transcript.trim();
+  if (text.length < 200 || /^NO_USABLE_TRANSCRIPT\b/i.test(text)) return undefined;
   return {
     url: video.url,
     title: video.title,
@@ -133,8 +169,11 @@ export async function transcribeYoutube(video: YoutubeVideo, apiKey: string, mod
     warnings: [],
     extra: {
       video_url: video.url,
+      video_title: video.title,
       video_duration_seconds: video.durationSeconds,
       channel: video.channel,
+      published_at: video.publishedAt,
+      transcript_method: "gemini_video",
       ...(video.thumbnailUrl ? { thumbnail_url: video.thumbnailUrl } : {}),
     },
   };

@@ -29,9 +29,12 @@ export interface AgriChunkMetadata {
   quality?: ChunkQuality;
   ocr_confidence?: number;
   video_url?: string;
+  video_title?: string;
   video_duration_seconds?: number;
   thumbnail_url?: string;
   channel?: string;
+  published_at?: string;
+  transcript_method?: "gemini_video";
   /** Disaster warnings: one live row set per event type and place. */
   event_key?: string;
   event_type?: string;
