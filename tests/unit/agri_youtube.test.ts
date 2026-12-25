@@ -153,6 +153,7 @@ it("skips a short upload, vlog or missing caption without transcribing it", asyn
   expect(youtubeSkipReason(video)).toBeUndefined();
   expect(youtubeSkipReason({ ...video, durationSeconds: 59 })).toBe("duration outside 60s–1200s");
   expect(youtubeSkipReason({ ...video, title: "Weekend vlog" })).toBe("entertainment title");
+  expect(youtubeSkipReason({ ...video, title: "ආණ්ඩුවට ඡන්දය දුන් ගොවියෝ අද කියන කතා" })).toBe("political coverage");
   expect(youtubeSkipReason({ ...video, hasCaptions: false })).toBe("no captions");
   expect(youtubeSkipReason({ ...video, thumbnailUrl: undefined })).toBe("incomplete metadata");
 });

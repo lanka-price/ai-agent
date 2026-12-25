@@ -93,6 +93,7 @@ If the speech is unavailable or unintelligible, return only NO_USABLE_TRANSCRIPT
 
 /** Music, comedy and promo titles are not farming guidance however well they caption. */
 const ENTERTAINMENT_TITLE = /\b(?:song|music|comedy|funny|shorts?|vlogs?|trailer|movie|reaction|dj|remix|challenge)\b|ගීත|සංගීත|හාස්‍ය|චිත්‍රපට|வலைப்பதிவு|பாடல்|நகைச்சுவை/i;
+const CAMPAIGN_TITLE = /\b(?:election(?:s)?|voted for|campaign rally)\b|ඡන්දය|මැතිවරණ|தேர்தல்/i;
 
 export function isEntertainmentTitle(title: string): boolean {
   return ENTERTAINMENT_TITLE.test(title);
@@ -112,6 +113,7 @@ export function youtubeSkipReason(video: YoutubeVideo): string | undefined {
   if (!video.title.trim() || !video.channel.trim() || !video.thumbnailUrl?.startsWith("https://") ||
       !Number.isFinite(Date.parse(video.publishedAt))) return "incomplete metadata";
   if (isEntertainmentTitle(video.title)) return "entertainment title";
+  if (CAMPAIGN_TITLE.test(video.title)) return "political coverage";
   if (!video.hasCaptions) return "no captions";
   if (video.durationSeconds < 60 || video.durationSeconds > 1_200) return "duration outside 60s–1200s";
 }
