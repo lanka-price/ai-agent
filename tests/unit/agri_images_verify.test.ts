@@ -5,6 +5,7 @@ import { FARMER_SYSTEM_PROMPT } from "../../src/graphs/farmer/prompt.js";
 import { PresentAnswerSchema, checkedAnswer, presentedReport, videoUrlsIn, type CheckedAnswer } from "../../src/graphs/farmer/presentation.js";
 import { reportFromRecords } from "../../src/graphs/farmer/report.js";
 import type { ToolExecutionRecord } from "../../src/graphs/farmer/types.js";
+import { AnswerResponseSchema } from "../../src/schemas/response.js";
 
 const IMAGE = (n: number) => `https://x.supabase.co/storage/v1/object/public/agri-images/slgap/banana-guide/${n}.png`;
 const VIDEO = "https://www.youtube.com/watch?v=banana";
@@ -93,6 +94,9 @@ describe("images from tool results survive the sentence checks", () => {
         ],
       });
       expect([...videoUrlsIn(record.envelope.data)]).toEqual([VIDEO, THUMBNAIL]);
+      expect(JSON.parse(compactToolContent("search_rag", record.envelope)).data.blocks[0]).toMatchObject({
+        video_url: VIDEO, video_title: "Banana pruning", thumbnail_url: THUMBNAIL,
+      });
       expect(checkedAnswer(parsed, [record]).videos).toEqual([parsed.videos[0]]);
 
       const grounded = await groundPresentation({
@@ -103,6 +107,13 @@ describe("images from tool results survive the sentence checks", () => {
       }, [record], "en");
       expect(grounded.answer.sections[0].lines).toEqual(["The video demonstrates the pruning steps."]);
       expect(grounded.answer.videos).toEqual([parsed.videos[0]]);
+      const response = AnswerResponseSchema.parse({
+        type: "answer", language: "en", content: "Pruning guidance",
+        report: presentedReport(grounded.answer, [record], grounded.limitations),
+      });
+      expect(response.report).toContainEqual(expect.objectContaining({
+        type: "video", url: VIDEO, title: "Banana pruning", thumbnail_url: THUMBNAIL,
+      }));
     });
   });
 

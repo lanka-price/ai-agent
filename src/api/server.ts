@@ -239,12 +239,17 @@ app.post("/api/ai/query", resolveOptionalUser, perFeatureRateLimit(publicAiLimit
       "Executed /api/ai/query"
     );
 
+    const answer = output.response;
+    const videos = answer.type === "answer" ? (answer.report ?? []).flatMap((block) => {
+      if (block.type !== "video" || !block.url || !block.title) return [];
+      return [{ url: block.url, title: block.title, thumbnail_url: block.thumbnail_url, duration: block.duration }];
+    }) : [];
     res.json({
       requestId: output.requestId,
       sessionId: output.sessionId,
       intent: output.intent,
       language: output.language,
-      response: output.response,
+      response: videos.length ? { ...answer, videos } : answer,
       claims: output.claims,
       evidenceCount: output.evidenceCount,
       sourceCount: output.sourceCount,

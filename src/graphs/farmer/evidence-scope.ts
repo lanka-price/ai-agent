@@ -276,6 +276,11 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
           authorityDomains: authorityDomainsFor(typeof row.source === "string" ? row.source : undefined, typeof row.url === "string" ? row.url : undefined),
           text: semanticSummary(text),
           ...(Array.isArray(row.image_urls) && row.image_urls.length ? { image_urls: row.image_urls.slice(0, 3) } : {}),
+          ...(typeof row.video_url === "string" && typeof row.video_title === "string" ? {
+            video_url: row.video_url,
+            video_title: row.video_title,
+            ...(typeof row.thumbnail_url === "string" ? { thumbnail_url: row.thumbnail_url } : {}),
+          } : {}),
         };
       }),
     };
