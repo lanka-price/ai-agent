@@ -14,7 +14,7 @@ import { guideCrop, guideResult, readCropGuide } from "./official-guides.js";
 import { researchPriceDrivers } from "./price-drivers.js";
 import { ShortLivedCache } from "../../services/research-cache.js";
 import { researchCropProblem } from "./crop-research.js";
-import { searchAgriCorpus } from "./agri-search.js";
+import { searchAgriCorpus, warningIsActive } from "./agri-search.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
 import { resolvePlace } from "./locations.js";
@@ -447,8 +447,7 @@ export const productionTools: FarmerTools = {
             if (warnings.kind === "hit") {
               const now = Date.now();
               activeWarnings = warnings.blocks.flatMap((block) => {
-                const validUntil = Date.parse(block.valid_until ?? "");
-                if (!Number.isFinite(validUntil) || validUntil < now) return [];
+                if (!warningIsActive({ doc_type: block.doc_type ?? "disaster_warning", valid_until: block.valid_until, issued_at: block.issued_at, published_date: block.published_date }, now)) return [];
                 return [{
                   event_type: block.event_type,
                   district: block.district,

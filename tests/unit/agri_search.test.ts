@@ -153,6 +153,30 @@ describe("searchAgriCorpus", () => {
     if (outcome.kind === "hit") expect(outcome.blocks[0]).toMatchObject({ valid_until: "2026-12-21T00:00:00Z" });
   });
 
+  it("treats a warning without valid_until as fresh only within 72 hours of issue", async () => {
+    const recent = hit(9, 0.7, { doc_type: "disaster_warning", crop: null, issued_at: "2026-12-19T20:00:00Z" });
+    const recentOutcome = await realSearch("is there a landslide warning today in Badulla", undefined, undefined, deps([recent]));
+    expect(recentOutcome.kind).toBe("hit");
+    if (recentOutcome.kind === "hit") expect(recentOutcome.blocks[0]).toMatchObject({ issued_at: "2026-12-19T20:00:00Z" });
+
+    const old = hit(9, 0.7, { doc_type: "disaster_warning", crop: null, issued_at: "2026-12-16T00:00:00Z" });
+    const oldOutcome = await realSearch("is there a landslide warning today in Badulla", undefined, undefined, deps([old]));
+    expect(oldOutcome).toMatchObject({ kind: "fallback", reason: "FRESH_DATA_NEEDED" });
+  });
+
+  it("does not add a crop filter to a disaster-warning search even when the farmer also named a pest and crop", async () => {
+    const match = vi.fn(async () => []);
+    const filteredDeps: AgriSearchDeps = { embedQuery: async () => [1], match, now: () => Date.parse("2026-12-20T06:00:00Z") };
+    await realSearch(
+      "flood warning today banana කුඩිත්තන්",
+      { ...need("banana"), task: "weather" },
+      undefined,
+      filteredDeps,
+    );
+    expect(match.mock.calls[0][3]).toMatchObject({ doc_type: "disaster_warning" });
+    expect(match.mock.calls[0][3]?.crop).toBeUndefined();
+  });
+
   it("drops hits the relevance judge calls background", async () => {
     const judge = vi.fn().mockResolvedValue([{ id: "agri:1", relevant: true, relevanceType: "background", matchedEntities: [], matchedNeeds: [] }]);
     const outcome = await realSearch("කෙසෙල් පළිබෝධ", need("banana"), judge, deps([hit(1, 0.6, {})]));
@@ -215,6 +239,22 @@ describe("search_rag tool", () => {
       expect.objectContaining({ district: "Badulla" }),
       undefined,
     );
+  });
+
+  it("keeps a district warning without valid_until only when it was issued within 72 hours", async () => {
+    const now = Date.now();
+    mocks.corpus.mockResolvedValue({
+      kind: "hit", topScore: 0.7,
+      blocks: [
+        { id: "agri:recent", title: "Recent flood warning", url: "https://dmc.gov.lk/recent.pdf", district: "Badulla", event_type: "flood_warning", doc_type: "disaster_warning", issued_at: new Date(now - 3600_000).toISOString() },
+        { id: "agri:undated-old", title: "Old undated warning", url: "https://dmc.gov.lk/old.pdf", district: "Badulla", event_type: "flood_warning", doc_type: "disaster_warning", issued_at: new Date(now - 5 * 24 * 3600_000).toISOString() },
+      ],
+    });
+    const envelope = await productionTools.call("get_weather_data", { location: "Badulla" }, ctx("weather in Badulla"));
+    expect(envelope.status).toBe("OK");
+    const data = envelope.data as { activeWarnings: Array<Record<string, unknown>> };
+    expect(data.activeWarnings).toHaveLength(1);
+    expect(data.activeWarnings[0]).toMatchObject({ title: "Recent flood warning", district: "Badulla" });
   });
 
   it("omits the warning section when the corpus has no active warning match", async () => {

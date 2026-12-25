@@ -8,7 +8,7 @@ import {
   readAgentSessionMemory,
   writeAgentSessionMemory,
 } from "../../infrastructure/checkpoints/agent-session-memory-repository.js";
-import { recallFocus, restoreFocus, snapshotFocus, type ConversationFocus } from "./conversation.js";
+import { recallFocus, hasLiveFocus, restoreFocus, snapshotFocus, type ConversationFocus } from "./conversation.js";
 import { recallCase, restoreCase, snapshotCase, type ResearchCase } from "./research-case.js";
 import { isPriceFacts, type PriceFacts } from "./price-answer.js";
 import { FarmerUnderstandingSchema } from "./understanding.js";
@@ -40,6 +40,16 @@ const MAX_HYDRATED_SESSIONS = 5_000;
 
 let tableAvailable: boolean | undefined;
 
+/** PostgREST and other clients throw plain objects, which String() renders as "[object Object]". */
+function describeError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  try {
+    return JSON.stringify(err).slice(0, 300);
+  } catch {
+    return String(err);
+  }
+}
+
 async function isSessionMemoryAvailable(): Promise<boolean> {
   if (tableAvailable !== undefined) return tableAvailable;
   try {
@@ -50,7 +60,7 @@ async function isSessionMemoryAvailable(): Promise<boolean> {
     }
   } catch (err) {
     tableAvailable = false;
-    logger.warn({ error: err instanceof Error ? err.message : String(err) }, "agent_session_memory probe failed — conversation memory stays in-process.");
+    logger.warn({ error: describeError(err) }, "agent_session_memory probe failed — conversation memory stays in-process.");
   }
   return tableAvailable;
 }
@@ -153,9 +163,10 @@ export function captureSessionMemory(sessionId: string): SessionMemorySnapshot {
 export async function hydrateSessionMemory(sessionId?: string): Promise<void> {
   try {
     if (!sessionId || !config.persistentSessionMemoryEnabled) return;
-    // A live focus means this process served the previous turn and also holds the case if one
-    // exists; a session already hydrated here has no row worth re-reading.
-    if (recallFocus(sessionId) || hydratedSessions.has(sessionId)) return;
+    // A live in-process entry means this process served the previous turn and also holds the case
+    // if one exists; a session already hydrated here has no row worth re-reading. recallFocus
+    // cannot be the signal: it returns {} (truthy) even for sessions this process never saw.
+    if (hasLiveFocus(sessionId) || recallCase(sessionId) || hydratedSessions.has(sessionId)) return;
     // Marked before the await: a concurrent request for the same session proceeds on in-process
     // memory instead of firing a second read — at worst it behaves like the pre-persistence code.
     markHydrated(sessionId);
@@ -173,7 +184,7 @@ export async function hydrateSessionMemory(sessionId?: string): Promise<void> {
       restoreCase(sessionId, researchCase);
     }
   } catch (err) {
-    logger.warn({ sessionId, error: err instanceof Error ? err.message : String(err) }, "Session-memory hydration failed; continuing with in-process memory only.");
+    logger.warn({ sessionId, error: describeError(err) }, "Session-memory hydration failed; continuing with in-process memory only.");
   }
 }
 
@@ -190,7 +201,7 @@ export async function persistSessionMemory(sessionId?: string): Promise<void> {
       try {
         await deleteAgentSessionMemory(sessionId);
       } catch (err) {
-        logger.warn({ sessionId, error: err instanceof Error ? err.message : String(err) }, "Stale session-memory row could not be deleted; the cleanup cron will remove it.");
+        logger.warn({ sessionId, error: describeError(err) }, "Stale session-memory row could not be deleted; the cleanup cron will remove it.");
       }
       return;
     }
@@ -202,7 +213,7 @@ export async function persistSessionMemory(sessionId?: string): Promise<void> {
       researchCaseExpiresAt: snapshot.researchCase ? new Date(snapshot.researchCase.expires).toISOString() : null,
     });
   } catch (err) {
-    logger.warn({ sessionId, error: err instanceof Error ? err.message : String(err) }, "Session-memory persistence failed; the conversation continues in-process only.");
+    logger.warn({ sessionId, error: describeError(err) }, "Session-memory persistence failed; the conversation continues in-process only.");
   }
 }
 
@@ -215,7 +226,7 @@ export async function cleanupExpiredSessionMemory(): Promise<{ deleted: number; 
     if (deleted > 0) logger.info({ deleted }, "Cleaned stale agent session-memory rows");
     return { deleted };
   } catch (err) {
-    logger.warn({ error: err instanceof Error ? err.message : String(err) }, "Session-memory cleanup failed; rows stay until the next run.");
+    logger.warn({ error: describeError(err) }, "Session-memory cleanup failed; rows stay until the next run.");
     return { deleted: 0 };
   }
 }

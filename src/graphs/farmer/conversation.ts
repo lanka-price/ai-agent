@@ -55,6 +55,20 @@ export function recallFocus(sessionId?: string): ConversationFocus {
   return {};
 }
 
+/**
+ * True when this process holds a live focus entry for the session — whatever the focus contains.
+ * recallFocus alone cannot answer this: it returns {} both for a missing session and for a live
+ * entry whose focus is empty, and {} is truthy, so a plain recallFocus check would skip hydration
+ * for every session. Session-memory hydration needs the entry-level signal instead.
+ */
+export function hasLiveFocus(sessionId: string): boolean {
+  const entry = memory.get(sessionId);
+  if (!entry) return false;
+  if (entry.expires > Date.now()) return true;
+  memory.delete(sessionId);
+  return false;
+}
+
 export function rememberFocus(sessionId: string | undefined, focus: ConversationFocus): void {
   if (!sessionId) return;
   const previous = recallFocus(sessionId);

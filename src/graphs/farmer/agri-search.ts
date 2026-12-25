@@ -22,6 +22,7 @@ export interface AgriBlock {
   video_url?: string;
   video_title?: string;
   thumbnail_url?: string;
+  video_duration_seconds?: number;
   published_date?: string;
   doc_type?: string;
   district?: string;
@@ -55,10 +56,23 @@ function sameDistrict(a: string, b: string): boolean {
   return a.trim().toLocaleLowerCase("en") === b.trim().toLocaleLowerCase("en");
 }
 
+const FRESH_WARNING_MS = 72 * 3600_000;
+
+/**
+ * A warning is active when its validity end is still in the future. A past `valid_until` excludes
+ * it no matter how recently it was issued. With no `valid_until` at all, the issue time decides:
+ * older than 72 h it is history, newer it is still worth showing.
+ */
+export function warningIsActive(fields: { doc_type?: string; valid_until?: string | null; issued_at?: string | null; published_date?: string | null }, now: number): boolean {
+  if (fields.doc_type !== "disaster_warning") return false;
+  const until = Date.parse(fields.valid_until ?? "");
+  if (Number.isFinite(until)) return until >= now;
+  const issued = Date.parse(fields.issued_at ?? fields.published_date ?? "");
+  return Number.isFinite(issued) && now - issued <= FRESH_WARNING_MS;
+}
+
 function isFreshWarning(hit: AgriMatch, now: number): boolean {
-  if (hit.metadata.doc_type !== "disaster_warning") return false;
-  const until = Date.parse(hit.metadata.valid_until ?? "");
-  return Number.isFinite(until) && until >= now;
+  return warningIsActive(hit.metadata, now);
 }
 
 /**
@@ -84,7 +98,7 @@ export async function searchAgriCorpus(
     filter.published_after = new Date(now - 7 * 24 * 3600_000).toISOString().slice(0, 10);
     if (need?.district) filter.district = need.district;
   }
-  if (askedTopics.length && crop) filter.crop = crop;
+  if (askedTopics.length && crop && !wantsConditions) filter.crop = crop;
   let hits: AgriMatch[];
   try {
     // Other crops' chunks can share the farmer's words; a wider pool leaves room after the crop gate.
