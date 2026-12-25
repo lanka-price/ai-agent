@@ -26,6 +26,7 @@ const DEFAULT_MAX_IMAGES = 40;
 
 export interface WriterOptions {
   dryRun?: boolean;
+  allowEmbeddings?: (count: number) => boolean;
   images?: boolean;
   maxImagesPerDocument?: number;
   /** Fetches a remote image; the crawler supplies this so robots rules and delays apply. */
@@ -129,6 +130,9 @@ export class SupabaseAgriWriter {
     const existingHashes = new Set(existing.map((row) => row.contentHash));
     const wanted = new Set(chunks.map((chunk) => agriContentHash(chunk.content)));
     const fresh = chunks.filter((chunk) => !existingHashes.has(agriContentHash(chunk.content)));
+    if (fresh.length && !this.options.dryRun && this.options.allowEmbeddings && !this.options.allowEmbeddings(fresh.length)) {
+      throw new Error(`EMBEDDING_DAILY_QUOTA_GUARD: ${fresh.length} new chunks exceed the remaining budget`);
+    }
     const stale = existing.filter((row) => !wanted.has(row.contentHash)).map((row) => row.id);
     const imageVersion = this.imageVersion(doc.images);
     const kept = existing.filter((row) => wanted.has(row.contentHash));

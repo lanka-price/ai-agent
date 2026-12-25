@@ -63,6 +63,14 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 - **Grade 12–13 agriculture** is not on edupub.gov.lk; nie.lk and **CropLife Sri Lanka** block AI crawlers in robots.txt (`ai-train=no`, named AI bots disallowed), so both are left out. croplifesrilanka.com was also down (HTTP 522) when checked.
 - **JICA** is covered through the SAFE project site; openjicareport.jica.go.jp is not crawled.
 - **YouTube** search needs `YOUTUBE_API_KEY` (YouTube Data API v3 enabled). The Gemini key cannot call that API, and youtube.com robots.txt disallows scraping search results and caption tracks.
+  Discovery prioritizes the Department of Agriculture's Krushi TV channel and Sinhala agriculture
+  searches. The source attempts at most 50 captioned videos per run, filters entertainment and
+  videos outside 60–1200 seconds, and labels generated transcripts `gemini_video` in metadata.
+  Run `npm run ingest -- --source youtube --limit 5 --dry-run` to inspect counts without writes
+  or embedding calls. For a first ingest use `npm run ingest -- --source youtube --limit 50`.
+  The YouTube run stops before a video whose new chunks would exceed the 700-text shared ingestion
+  guard, using recorded usage for the current Pacific day. `--max-embedding-texts N` can lower
+  that run's allowance. Partial runs save a stop marker and leave the success checkpoint in place.
 - **Free-tier Gemini embeddings**: 1,000 requests per day per project, counted per text. A full crawl is about 5,000 chunks, so on a free key it completes over several daily runs (each run stops at the quota and the next resumes). Give ingestion and live queries keys from different Google projects: `AGRI_INGEST_EMBEDDING_API_KEY` for the CLI, `AGRI_QUERY_EMBEDDING_API_KEY` for `search_rag` (both fall back to `EMBEDDING_API_KEY`, then `GEMINI_API_KEY`). Each run logs `embedded N texts in M requests` per source and an `[embedding usage]` total, and stores the per-source numbers in `ingestion_state.last_stats.embedding`.
 
 ## Running

@@ -11,6 +11,7 @@ const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => sour
   --all                ignore the last run and re-read every discovered document (implies --refresh)
   --refresh            re-parse documents that are already indexed; unchanged chunks are kept
   --limit N            stop after N documents per source
+  --max-embedding-texts N  cap new YouTube embeddings within the shared daily budget
   --url URL            only the discovered document with this URL
   --no-ocr             never run Tesseract
   --no-images          do not upload images
@@ -22,6 +23,7 @@ interface CliArgs {
   all: boolean;
   refresh: boolean;
   limit?: number;
+  maxEmbeddingTexts?: number;
   url?: string;
   ocr: boolean;
   images: boolean;
@@ -43,6 +45,7 @@ function parseArgs(argv: string[]): CliArgs {
     else if (flag === "--all") args.all = true;
     else if (flag === "--refresh") args.refresh = true;
     else if (flag === "--limit") args.limit = Number(value());
+    else if (flag === "--max-embedding-texts") args.maxEmbeddingTexts = Number(value());
     else if (flag === "--url") args.url = value();
     else if (flag === "--no-ocr") args.ocr = false;
     else if (flag === "--no-images") args.images = false;
@@ -53,6 +56,9 @@ function parseArgs(argv: string[]): CliArgs {
   if (!args.sources.length) throw new Error("--source is required");
   if (args.since && !/^\d{4}-\d{2}-\d{2}$/.test(args.since)) throw new Error("--since must be YYYY-MM-DD");
   if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1)) throw new Error("--limit must be a positive integer");
+  if (args.maxEmbeddingTexts !== undefined && (!Number.isInteger(args.maxEmbeddingTexts) || args.maxEmbeddingTexts < 0 || args.sources.some((source) => source !== "youtube"))) {
+    throw new Error("--max-embedding-texts requires a nonnegative integer and --source youtube");
+  }
   return args;
 }
 
@@ -82,9 +88,22 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
       // A few days of overlap: bulletins are sometimes posted after their issue date.
       if (state?.lastSuccessAt) since = new Date(Date.parse(state.lastSuccessAt) - 3 * 86400_000).toISOString().slice(0, 10);
     }
+    let embeddingTextLimit: number | undefined;
+    if (key === "youtube" && !args.dryRun) {
+      const quotaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", dateStyle: "short" });
+      const today = quotaDate.format(new Date());
+      const used = (await repository.getStates()).reduce((total, state) => {
+        const ranToday = state.lastRunAt && quotaDate.format(new Date(state.lastRunAt)) === today;
+        const embedding = state.lastStats?.embedding as { texts?: number } | undefined;
+        const count = state.lastStats?.youtubeTextsToday ?? embedding?.texts;
+        return total + (ranToday && typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0);
+      }, 0);
+      embeddingTextLimit = Math.min(args.maxEmbeddingTexts ?? 700, Math.max(0, 700 - used));
+      log(`youtube: shared ingestion guard 700, recorded today ${used}, this run may embed ${embeddingTextLimit}`);
+    }
     const ctx: IngestContext = {
       crawler, since, limit: args.limit, refresh: args.refresh || args.all, ocr: args.ocr, images: args.images,
-      dryRun: args.dryRun, onlyUrl: args.url, log,
+      dryRun: args.dryRun, onlyUrl: args.url, embeddingTextLimit, log,
     };
     try {
       const result = await runSource(source, ctx, repository, embedder);
@@ -114,7 +133,7 @@ async function main(): Promise<void> {
   const results = await runIngestion(args);
   for (const result of results) {
     const t = result.totals;
-    console.log(`[${result.source}] discovered ${result.discovered}, processed ${result.processed}, skipped ${result.skipped}, failed ${result.failed}; chunks ${t.chunks}, inserted ${t.inserted}, unchanged ${t.unchanged}, deleted ${t.deleted}, images ${t.images}`);
+    console.log(`[${result.source}] discovered ${result.discovered}, processed ${result.processed}, skipped ${result.skipped}, failed ${result.failed}; chunks ${t.chunks}, ${args.dryRun ? "would insert" : "inserted"} ${t.inserted}, unchanged ${t.unchanged}, deleted ${t.deleted}, images ${t.images}`);
   }
   const used = results.reduce((sum, result) => ({
     requests: sum.requests + (result.embedding?.requests ?? 0),
