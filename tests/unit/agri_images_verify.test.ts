@@ -114,6 +114,9 @@ describe("images from tool results survive the sentence checks", () => {
       expect(response.report).toContainEqual(expect.objectContaining({
         type: "video", url: VIDEO, title: "Banana pruning", thumbnail_url: THUMBNAIL,
       }));
+      expect(presentedReport({ ...grounded.answer, videos: [] }, [record], [])).toContainEqual(
+        expect.objectContaining({ type: "video", url: VIDEO, title: "Banana pruning", thumbnail_url: THUMBNAIL }),
+      );
     });
   });
 
