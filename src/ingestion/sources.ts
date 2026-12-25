@@ -311,7 +311,8 @@ const youtube: SourceDefinition = {
       docType: "video_transcript",
       sourceName: `YouTube – ${video.channel}`,
       publishedDate: video.publishedAt.slice(0, 10),
-      crop: detectCrop(video.title, video.description),
+      crop: /මුකුනුවැන්න|mukunuwenna/i.test(video.title) ? "mukunuwenna" :
+        detectCrop(video.title) ?? detectCrop(video.description.replace(/https?:\/\/\S+|#\S+/g, " ")),
       async load() {
         const transcript = await transcribeYoutube(video, transcribeKey, config.youtubeTranscribeModel);
         ctx.log(`youtube: ${video.id} — ${transcript ? `transcript fetched (${transcript.language})` : "no usable transcript"}`);
