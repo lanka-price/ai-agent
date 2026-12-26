@@ -19,6 +19,7 @@ export interface IngestContext {
   images: boolean;
   dryRun: boolean;
   onlyUrl?: string;
+  embeddingTextLimit?: number;
   log: (message: string) => void;
 }
 
@@ -110,9 +111,14 @@ export async function runSource(
   embedder: Embedder,
 ): Promise<SourceRunResult> {
   const startedAt = new Date().toISOString();
+  const usageBefore = { ...(embedder.usage ?? { requests: 0, texts: 0, tokens: 0 }) };
+  const embeddingTextLimit = ctx.embeddingTextLimit;
+  const state = source.key === "youtube" && !ctx.dryRun ? await repository.getState(source.key) : undefined;
   for (const host of source.legacyTlsHosts ?? []) ctx.crawler.allowLegacyTls(host);
   const writer = new SupabaseAgriWriter(repository, embedder, {
     dryRun: ctx.dryRun,
+    allowEmbeddings: embeddingTextLimit === undefined ? undefined :
+      (count) => (embedder.usage?.texts ?? 0) - usageBefore.texts + count <= embeddingTextLimit,
     images: ctx.images,
     log: ctx.log,
     fetchImage: async (url) => {
@@ -122,8 +128,8 @@ export async function runSource(
     },
   });
   const result: SourceRunResult = { source: source.key, discovered: 0, processed: 0, skipped: 0, failed: 0, totals: emptyStats(), errors: [] };
-  const usageBefore = { ...(embedder.usage ?? { requests: 0, texts: 0, tokens: 0 }) };
-  let documents = await source.discover(ctx);
+  if (embeddingTextLimit === 0) result.stopped = "EMBEDDING_DAILY_QUOTA_GUARD";
+  let documents = result.stopped ? [] : await source.discover(ctx);
   if (ctx.onlyUrl) documents = documents.filter((item) => item.url === ctx.onlyUrl);
   result.discovered = documents.length;
   ctx.log(`${source.key}: ${documents.length} documents discovered`);
@@ -169,7 +175,8 @@ export async function runSource(
       const message = `${item.url}: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`;
       result.errors.push(message);
       ctx.log(`  failed ${message}`);
-      if (message.includes("EMBEDDING_DAILY_QUOTA")) result.stopped = "EMBEDDING_DAILY_QUOTA";
+      if (message.includes("EMBEDDING_DAILY_QUOTA_GUARD")) result.stopped = "EMBEDDING_DAILY_QUOTA_GUARD";
+      else if (message.includes("EMBEDDING_DAILY_QUOTA")) result.stopped = "EMBEDDING_DAILY_QUOTA";
     } finally {
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -185,11 +192,16 @@ export async function runSource(
     ctx.log(`${source.key}: embedded ${result.embedding.texts} texts in ${result.embedding.requests} requests (~${result.embedding.tokens} tokens)`);
   }
   if (!ctx.dryRun) {
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", dateStyle: "short" });
+    const priorTexts = state?.lastStats?.youtubeTextsToday;
+    const youtubeTextsToday = state?.lastRunAt && day.format(new Date(state.lastRunAt)) === day.format(new Date(startedAt)) &&
+      typeof priorTexts === "number" ? priorTexts : 0;
     await repository.saveState({
       source: source.key,
       lastRunAt: startedAt,
-      lastSuccessAt: result.failed === 0 ? startedAt : undefined,
-      lastStats: { ...result, errors: result.errors.slice(0, 10) },
+      lastSuccessAt: result.failed === 0 && !result.stopped && (source.key !== "youtube" || result.processed > 0) ? startedAt : undefined,
+      lastStats: { ...result, errors: result.errors.slice(0, 10),
+        ...(source.key === "youtube" ? { youtubeTextsToday: youtubeTextsToday + (result.embedding?.texts ?? 0) } : {}) },
     });
   }
   return result;

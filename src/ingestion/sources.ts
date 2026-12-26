@@ -8,7 +8,7 @@ import { runTool } from "./parsers/ocr.js";
 import { parseDmcListing, parseLandslideReport, parseSituationReport, parseWaterLevelReport, parseWeatherBulletin, slTime } from "./parsers/disaster.js";
 import type { EventChunk } from "./types.js";
 import { config } from "../config/index.js";
-import { searchYoutube, transcribeYoutube } from "./parsers/youtube.js";
+import { DOA_KRUSHI_TV_CHANNEL_ID, preferOfficialChannels, searchYoutube, transcribeYoutube, youtubeSkipReason } from "./parsers/youtube.js";
 import type { IngestContext, SourceDefinition, SourceDocument } from "./pipeline.js";
 import type { AgriLanguage, ParsedAgriDocument } from "./types.js";
 
@@ -277,35 +277,47 @@ const harti: SourceDefinition = {
   },
 };
 
-const YOUTUBE_TERMS = ["කුඹුරු වගා", "පළිබෝධ පාලනය", "කාබනික වගා", "මිරිස් වගා"];
-/** Long videos cost too many model tokens to transcribe; farmer how-to videos are usually short. */
-const YOUTUBE_MAX_SECONDS = 20 * 60;
+const YOUTUBE_TERMS = [
+  "කුඹුරු වගා", "පළිබෝධ පාලනය", "කාබනික වගා", "මිරිස් වගා",
+  "පොල් වගා", "කෙසෙල් වගා", "වී වගා", "DOA Sri Lanka", "කෘෂිකර්ම උපදේශන",
+];
+const YOUTUBE_RUN_CAP = 50;
 
 const youtube: SourceDefinition = {
   key: "youtube",
   label: "Sinhala YouTube agriculture videos (captioned)",
   cadence: "weekly",
+  filtersSince: true,
   async discover(ctx) {
-    if (!config.youtubeApiKey) {
-      ctx.log("youtube: YOUTUBE_API_KEY is not set; skipped (youtube.com robots.txt disallows scraping search and captions)");
-      return [];
-    }
+    if (!config.youtubeApiKey?.trim()) throw new Error("YOUTUBE_API_KEY is missing");
     const transcribeKey = config.geminiApiKey;
-    const videos = await searchYoutube(config.youtubeApiKey, YOUTUBE_TERMS, { perTerm: 10, publishedAfter: ctx.since });
-    return videos
-      .filter((video) => video.hasCaptions && video.durationSeconds > 60 && video.durationSeconds <= YOUTUBE_MAX_SECONDS)
-      .map((video): SourceDocument => ({
-        url: video.url,
-        title: video.title,
-        format: "custom",
-        docType: "video_transcript",
-        sourceName: `YouTube – ${video.channel}`,
-        publishedDate: video.publishedAt.slice(0, 10),
-        async load() {
-          if (!transcribeKey) throw new Error("GEMINI_API_KEY is required to transcribe videos");
-          return transcribeYoutube(video, transcribeKey, config.youtubeTranscribeModel);
-        },
-      }));
+    if (!transcribeKey) throw new Error("GEMINI_API_KEY is required to transcribe public videos");
+    const videos = await searchYoutube(config.youtubeApiKey, YOUTUBE_TERMS, {
+      perTerm: 10, publishedAfter: ctx.since, channelId: DOA_KRUSHI_TV_CHANNEL_ID,
+    });
+    const usable = videos.filter((video) => {
+      const reason = youtubeSkipReason(video);
+      if (reason) ctx.log(`youtube: skipped ${video.id} — ${reason}`);
+      return !reason;
+    });
+    const selected = preferOfficialChannels(usable)
+      .filter((video) => !ctx.onlyUrl || video.url === ctx.onlyUrl)
+      .slice(0, Math.min(ctx.limit ?? YOUTUBE_RUN_CAP, YOUTUBE_RUN_CAP));
+    ctx.log(`youtube: found ${videos.length}, rejected ${videos.length - usable.length}, eligible ${usable.length}, selected ${selected.length}`);
+    return selected.map((video): SourceDocument => ({
+      url: video.url,
+      title: video.title,
+      format: "custom",
+      docType: "video_transcript",
+      sourceName: `YouTube – ${video.channel}`,
+      publishedDate: video.publishedAt.slice(0, 10),
+      crop: detectCrop(video.title, video.description),
+      async load() {
+        const transcript = await transcribeYoutube(video, transcribeKey, config.youtubeTranscribeModel);
+        ctx.log(`youtube: ${video.id} — ${transcript ? `transcript fetched (${transcript.language})` : "no usable transcript"}`);
+        return transcript;
+      },
+    }));
   },
 };
 
