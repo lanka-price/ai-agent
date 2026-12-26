@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { groundPresentation, pestsIn } from "../../src/graphs/farmer/verify.js";
-import { compactToolContent } from "../../src/graphs/farmer/evidence-scope.js";
+import { groundPresentation, groundResearchText, pestsIn } from "../../src/graphs/farmer/verify.js";
+import { compactToolContent, foldOldToolMessages } from "../../src/graphs/farmer/evidence-scope.js";
 import { FARMER_SYSTEM_PROMPT } from "../../src/graphs/farmer/prompt.js";
-import { PresentAnswerSchema, checkedAnswer, presentedReport, videoUrlsIn, type CheckedAnswer } from "../../src/graphs/farmer/presentation.js";
+import { PresentAnswerSchema, answerText, checkedAnswer, presentedReport, videoUrlsIn, type CheckedAnswer } from "../../src/graphs/farmer/presentation.js";
 import { reportFromRecords } from "../../src/graphs/farmer/report.js";
 import type { ToolExecutionRecord } from "../../src/graphs/farmer/types.js";
 import { AnswerResponseSchema } from "../../src/schemas/response.js";
@@ -19,6 +19,82 @@ const aphidBlock = {
   id: "agri:50", title: "Banana farmer guide", source: "DOA SL-GAP", url: "https://slgap.doa.gov.lk/pdf/BananaFarmersGuide-SINHALA.pdf",
   text: "Remove and burn diseased plants. Control aphids that spread bunchy top.", relevanceType: "direct", image_urls: [IMAGE(11), IMAGE(12)],
 };
+
+describe("denials of media rendered in the answer", () => {
+  const videoBlock = { id: "agri:80", doc_type: "video_transcript", video_url: VIDEO, video_title: "Banana pruning", thumbnail_url: THUMBNAIL };
+  const fallbackRecords = [corpusRecord([aphidBlock, videoBlock])];
+  const answer: CheckedAnswer = { summary: [], sections: [], metrics: [], images: [], limitations: [] };
+  const cases = [
+    { language: "en", videos: ["Video not found.", "I couldn’t find the video.", "No video available.", "No source was found."],
+      images: ["No pictures available.", "I couldn't find any images."], keep: "Look beneath the leaves." },
+    { language: "si", videos: ["වීඩියෝවක් හමු නොවීය.", "සිංහල වීඩියෝවක් මගේ මූලාශ්‍ර අතර නැත.", "වීඩියෝ මූලාශ්‍රයක් සොයාගත නොහැකි විය."],
+      images: ["පින්තූර හමු නොවීය.", "ඡායාරූපයක් නොමැත."], keep: "කොළ යට බලන්න." },
+    { language: "ta", videos: ["காணொளி கிடைக்கவில்லை.", "வீடியோவைக் கண்டுபிடிக்க முடியவில்லை."],
+      images: ["படங்கள் கிடைக்கவில்லை.", "புகைப்படத்தைக் கண்டுபிடிக்க முடியவில்லை."], keep: "இலைகளின் அடிப்பகுதியைப் பாருங்கள்." },
+  ] as const;
+
+  it.each(cases)("removes video and image denials in $language when retrieved cards are displayed", async ({ language, videos, images, keep }) => {
+    const checked = await groundPresentation({
+      ...answer,
+      summary: [`${videos[0]} ${keep}`],
+      sections: [{ title: "Details", kind: "points", lines: [`${keep} ${images[0]}`, ...videos.slice(1)] }],
+      limitations: [...images.slice(1), `${videos[0]} ${keep}`],
+    }, fallbackRecords, language);
+    expect(checked.answer.summary).toEqual([keep]);
+    expect(checked.answer.sections).toEqual([{ title: "Details", kind: "points", lines: [keep] }]);
+    expect(checked.answer.limitations).toEqual([keep]);
+    expect(presentedReport(checked.answer, fallbackRecords, [])).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "video", url: VIDEO }),
+      expect.objectContaining({ type: "image", url: IMAGE(11) }),
+    ]));
+  });
+
+  it("uses verified cards of the matching kind and leaves other limitations intact", async () => {
+    const checked = await groundPresentation({
+      ...answer, summary: ["Video not found. No pictures available."],
+      videos: [{ url: "https://www.youtube.com/watch?v=unverified", title: "Unknown" }],
+      limitations: ["The picture does not show the pest.", "No official pesticide guide is available."],
+    }, [corpusRecord([aphidBlock])], "en");
+    expect(checked.answer.videos).toEqual([]);
+    expect(checked.answer.summary).toEqual(["Video not found."]);
+    expect(checked.answer.limitations).toEqual(["The picture does not show the pest.", "No official pesticide guide is available."]);
+  });
+
+  it("removes the chilli lookup denial and link refusal while retaining advice under a removed heading", async () => {
+    const checked = await groundPresentation({
+      ...answer,
+      summary: ["මිරිස් කොළ කොඩවීම සහ වගා ක්‍රම ගැන සිංහල වීඩියෝ මූලාශ්‍රයක් මගේ මූලාශ්‍රවල සොයාගත නොහැකි විය. එබැවින් වීඩියෝවක නමක් හෝ සබැඳියක් මට දිය නොහැක."],
+      sections: [{ title: "වීඩියෝවක් හමු නොවීය", kind: "points", lines: ["කොළ යට බලන්න. එබැවින් වීඩියෝවේ නම හෝ සබැඳිය නිවැරදිව දිය නොහැක."] }],
+      limitations: ["No source confirms exactly when the plants were infected."],
+    }, fallbackRecords, "si");
+    expect(answerText(checked.answer)).toBe("• කොළ යට බලන්න.");
+    expect(checked.answer.limitations).toEqual(["No source confirms exactly when the plants were infected."]);
+  });
+
+  it("preserves video provenance for the model after a later tool call folds the transcript", () => {
+    const record = corpusRecord([aphidBlock, { ...aphidBlock, id: "agri:51" }, videoBlock]);
+    const content = compactToolContent(record.name, record.envelope);
+    const [folded] = foldOldToolMessages([
+      { role: "tool", name: record.name, toolCallId: "earlier", content },
+      { role: "assistant", content: "", toolCalls: [{ id: "later", name: "discover_images", args: {} }] },
+    ]);
+    expect(JSON.parse(folded.content)).toMatchObject({
+      facts: [{ id: "agri:50" }, { id: "agri:51" }],
+      data: { videos: [{ id: "agri:80", video_url: VIDEO, video_title: "Banana pruning", thumbnail_url: THUMBNAIL }] },
+    });
+  });
+
+  it("removes image denials from plain-text research when its report includes images", async () => {
+    const checked = await groundResearchText(
+      "Look beneath the leaves. No pictures available.\n\n- No video available.\n- Check new shoots.",
+      fallbackRecords, "en",
+    );
+    expect(checked.text).toContain("Look beneath the leaves.");
+    expect(checked.text).toContain("Check new shoots.");
+    expect(checked.text).toContain("No video available.");
+    expect(checked.text).not.toContain("No pictures");
+  });
+});
 
 describe("images from tool results survive the sentence checks", () => {
   it("keeps a tool image when every line of text is removed, and drops an image no tool returned", async () => {

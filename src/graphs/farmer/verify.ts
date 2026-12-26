@@ -2,7 +2,8 @@ import type { Claim } from "../../schemas/claim.js";
 import type { ToolEnvelope, ToolExecutionRecord } from "./types.js";
 import { unitsFromRecords, type EvidenceUnit } from "./evidence-scope.js";
 import { verifyAtomicClaims, type AtomicClaim, type ClaimDecision } from "../../claims/atomic.js";
-import { answerText, imageUrlsIn, videoMetadataIn, type CheckedAnswer } from "./presentation.js";
+import { answerText, imageUrlsIn, presentedReport, videoMetadataIn, type CheckedAnswer } from "./presentation.js";
+import { reportFromRecords } from "./report.js";
 import { resetSemanticUsage, sameRecordEntailment, semanticEligible, semanticUsage } from "../../claims/semantic.js";
 import { isPriceFacts, officialPriceSentence, priceClaim, type PriceFacts } from "./price-answer.js";
 import { pestTopics } from "../../ingestion/pest-topics.js";
@@ -19,6 +20,55 @@ const CROP_WORD = /beans|carrot|cabbage|leeks|potato|beet|chilli|chili|tomato|br
 
 function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+}
+
+function missingMediaPatterns(english: string, sinhala: string, tamil: string): RegExp[] {
+  const absence = "(?=$|[.!?,;:]|\\s+(?:available|found|was found|were found|is available|are available|could be found|for|of|in|on|to show|to share)\\b)";
+  return [
+    new RegExp(`\\b(?:no\\s+(?:usable |relevant |related |matching )?${english}${absence}|${english}\\s+(?:(?:is|are|was|were)\\s+)?(?:not\\s+(?:found|available)|(?:could|can)\\s*not\\s+be\\s+found)|(?:couldn['’]t|can['’]t|could not|cannot|didn['’]t|did not|unable to)\\s+(?:find|locate|retrieve)\\s+(?:(?:a|an|any|the|relevant|related|matching)\\s+)*${english})\\b`, "i"),
+    new RegExp(`(?:${sinhala})(?:\\s+|[,:—]\\s*)[^.!?]{0,85}?(?:හමු\\s+(?:නොව(?:ීය|ුනා|ුණා)|වූයේ\\s+නැත|වුණේ\\s+නැහැ)|(?:සොයා\\s*ගත|ලබා\\s*ගත)\\s+(?:නොහැකි|හැකි\\s+වූයේ\\s+නැත)|(?:නොලැබුණි|නොමැත|නැත|නැහැ)(?=[\\s.!?,]|$))`, "u"),
+    new RegExp(`(?:${tamil})[^.!?]{0,85}?(?:கிடைக்கவில்லை|காணப்படவில்லை|கிடையாது|(?:கண்டுபிடிக்க|தேடிக்\\s*கண்டறிய|காண)\\s+முடியவில்லை|எதுவும்\\s+இல்லை|(?:ஆதாரங்களில்|மூலங்களில்)\\s+இல்லை|\\s+இல்லை(?=[\\s.!?,]|$))`, "u"),
+  ];
+}
+
+const MISSING_VIDEO = [
+  ...missingMediaPatterns(
+    "(?:videos?(?:\\s+(?:source|link)s?)?|sources?)",
+    "(?:වීඩියෝ(?:වක්වත්|වක්|වක|වේ|වල|ව)?(?:\\s+මූලාශ්‍ර(?:යක්|ය)?)?|මූලාශ්‍ර(?:යක්|ය)?)",
+    "(?:வீடியோ|காணொளி|காணொலி|ஆதாரம்|ஆதாரங்கள்|மூலங்கள்)",
+  ),
+  /වීඩියෝ(?:වේ|වක)\s+(?:නම|සබැඳිය)[^.!?]{0,75}?\s+දිය\s+නොහැක(?=[\s.!?,]|$)/u,
+];
+const MISSING_IMAGE = missingMediaPatterns(
+  "(?:images?|pictures?|photos?|photographs?)",
+  "(?:පින්තූර|ඡායාරූප|රූප)(?:යක්|ය|වක්|වත්)?",
+  "(?:படங்கள்|படம்|படத்தை|புகைப்படம்|புகைப்படங்கள்|புகைப்படத்தைக்)",
+);
+
+function withoutMediaDenials(line: string, patterns: RegExp[]): string {
+  if (!patterns.length) return line;
+  const parts = sentences(line);
+  const kept = parts.filter((part) => part.endsWith("?") || !patterns.some((pattern) => pattern.test(part)));
+  return kept.length === parts.length ? line : kept.join(" ");
+}
+
+function removeMediaDenials(answer: CheckedAnswer, records: ToolExecutionRecord[]): CheckedAnswer {
+  const report = presentedReport(answer, records, []);
+  const patterns = [
+    ...(report.some((block) => block.type === "video") ? MISSING_VIDEO : []),
+    ...(report.some((block) => block.type === "image") ? MISSING_IMAGE : []),
+  ];
+  if (!patterns.length) return answer;
+  const clean = (line: string): string => withoutMediaDenials(line, patterns);
+  return {
+    ...answer,
+    summary: answer.summary.map(clean).filter(Boolean),
+    sections: answer.sections.map((section) => ({
+      ...section, title: clean(section.title), lines: section.lines.map(clean).filter(Boolean),
+    })).filter((section) => section.lines.length > 0),
+    limitations: answer.limitations.map(clean).filter(Boolean),
+    followUp: answer.followUp ? clean(answer.followUp) || undefined : undefined,
+  };
 }
 
 /** Crops named in a text, lowercased. A crop the farmer named is not a suggestion the model added. */
@@ -443,11 +493,24 @@ export async function groundPresentation(
   answer: CheckedAnswer,
   records: ToolExecutionRecord[],
   language: "en" | "si" | "ta",
-  options: { mentionedCrops?: string[]; mentionedPests?: string[] } = {}
+  options: { mentionedCrops?: string[]; mentionedPests?: string[]; plainText?: boolean } = {}
 ): Promise<{ answer: CheckedAnswer; limitations: string[]; claims: Claim[]; evidence: Grounding["evidence"]; semantic: Grounding["semantic"] }> {
   const limitations: string[] = [];
   const ctx = factContext(records, options.mentionedCrops, options.mentionedPests);
   const adviceProblem = adviceProblemsIn(ctx);
+
+  // The same report builder selects the media cards the API will return, including retrieved fallback cards.
+  const fromTools = imageUrlsIn(records.map((record) => record.envelope.data));
+  const videoMetadata = videoMetadataIn(records.map((record) => record.envelope.data));
+  answer = {
+    ...answer,
+    images: answer.images.filter((image) => fromTools.has(image.url)),
+    videos: (answer.videos ?? []).flatMap((video) => {
+      const source = videoMetadata.get(video.url);
+      return source ? [{ url: video.url, ...source }] : [];
+    }).slice(0, 2),
+  };
+  if (!options.plainText) answer = removeMediaDenials(answer, records);
 
   // The direct answer gets every check a step gets; a sentence that puts something on a source must also match it.
   const asked = answer.summary.flatMap((line) => sentences(line)).filter((sentence) => {
@@ -482,19 +545,10 @@ export async function groundPresentation(
     }),
   })).filter((section) => section.lines.length);
 
-  // A picture is held to where it came from, not to the sentences beside it: one a tool returned stays even
-  // when every line of text around it is removed.
-  const fromTools = imageUrlsIn(records.map((record) => record.envelope.data));
-  const videoMetadata = videoMetadataIn(records.map((record) => record.envelope.data));
   const checked: CheckedAnswer = {
     ...answer,
     summary,
     sections,
-    images: answer.images.filter((image) => fromTools.has(image.url)),
-    videos: (answer.videos ?? []).flatMap((video) => {
-      const source = videoMetadata.get(video.url);
-      return source ? [{ url: video.url, ...source }] : [];
-    }).slice(0, 2),
     limitations: answer.limitations.filter((line) => sentences(line).every((sentence) => unsupportedIn(sentence, ctx).length === 0)),
   };
   const text = answerText(checked);
@@ -525,7 +579,14 @@ export async function groundResearchText(
   language: "en" | "si" | "ta",
   options: { mentionedCrops?: string[]; mentionedPests?: string[] } = {}
 ): Promise<Grounding> {
-  const blocks = plainBlocks(draft);
+  const imagePatterns = reportFromRecords(records, []).some((block) => block.type === "image") ? MISSING_IMAGE : [];
+  const blocks = plainBlocks(draft).map((block) => block.kind === "paragraph"
+    ? { ...block, line: withoutMediaDenials(block.line, imagePatterns) }
+    : {
+      ...block,
+      title: block.title ? withoutMediaDenials(block.title, imagePatterns) : block.title,
+      lines: block.lines.map((line) => ({ ...line, text: withoutMediaDenials(line.text, imagePatterns) })),
+    });
   const limitations: string[] = [];
   const adviceProblem = adviceChecker(records, options.mentionedCrops, options.mentionedPests);
   const lists = blocks.map((block) => {
@@ -546,7 +607,7 @@ export async function groundResearchText(
       summary: blocks.flatMap((block) => (block.kind === "paragraph" ? [block.line] : [])),
       sections: [], metrics: [], images: [], limitations: [],
     },
-    records, language, options,
+    records, language, { ...options, plainText: true },
   );
   // The kept sentences of the paragraphs go back where they were written.
   const kept = sentences(result.answer.summary[0] ?? "");

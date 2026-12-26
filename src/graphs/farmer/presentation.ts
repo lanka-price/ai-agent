@@ -193,8 +193,8 @@ export function sectionLines(section: CheckedAnswer["sections"][number]): string
 
 /** The text the farmer reads: the answer first, then each section under its heading. */
 export function answerText(answer: CheckedAnswer): string {
-  const sections = answer.sections.filter((section) => section.title && section.lines.length).map((section) => [
-    section.title,
+  const sections = answer.sections.filter((section) => section.lines.length).map((section) => [
+    ...(section.title ? [section.title] : []),
     ...sectionLines(section),
   ]);
   return [
