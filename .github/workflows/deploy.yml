@@ -5,6 +5,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# One production deploy at a time. A second push waits instead of
+# deleting or uploading over a deploy that is already running.
+concurrency:
+  group: lankaprice-agent-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Deploy to Oracle VM
@@ -19,7 +25,7 @@ jobs:
       - run: npm run clean && npm run build
       - name: Record the source revision in the build
         run: git rev-parse HEAD > dist/BUILD_SHA
-      - name: Remove the previous build on the server
+      - name: Prepare an empty staging directory
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VM_HOST }}
@@ -27,16 +33,19 @@ jobs:
           key: ${{ secrets.VM_SSH_KEY }}
           script_stop: true
           script: |
-            rm -rf /home/ubuntu/Price2New/PriceIntelligence/LankaPrice/dist
-      - name: Upload compiled agent
+            set -euo pipefail
+            APP=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+            rm -rf "$APP/.deploy-stage"
+            mkdir -p "$APP/.deploy-stage"
+      - name: Upload the new build beside the live one
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VM_HOST }}
           username: ubuntu
           key: ${{ secrets.VM_SSH_KEY }}
           source: "dist,package.json,package-lock.json"
-          target: /home/ubuntu/Price2New/PriceIntelligence/LankaPrice
-      - name: Restart and check health
+          target: /home/ubuntu/Price2New/PriceIntelligence/LankaPrice/.deploy-stage
+      - name: Swap in the staged build and check health
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VM_HOST }}
@@ -44,7 +53,33 @@ jobs:
           key: ${{ secrets.VM_SSH_KEY }}
           script_stop: true
           script: |
-            cd /home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+            set -euo pipefail
+            APP=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+            STAGE="$APP/.deploy-stage"
+            PREV="$APP/dist.previous"
+
+            test -f "$STAGE/dist/api/server.js"
+            test -f "$STAGE/dist/config/index.js"
+            test -f "$STAGE/dist/BUILD_SHA"
+            test -f "$STAGE/package.json"
+            test -f "$STAGE/package-lock.json"
+
+            rm -rf "$PREV"
+            if [ -d "$APP/dist" ]; then
+              mv "$APP/dist" "$PREV"
+            fi
+            if ! mv "$STAGE/dist" "$APP/dist"; then
+              if [ -d "$PREV" ] && [ ! -d "$APP/dist" ]; then
+                mv "$PREV" "$APP/dist"
+              fi
+              echo "Could not move the staged build into place."
+              exit 1
+            fi
+
+            cp "$STAGE/package.json" "$APP/package.json"
+            cp "$STAGE/package-lock.json" "$APP/package-lock.json"
+
+            cd "$APP"
             npm install --omit=dev
             sudo systemctl restart lankaprice-agent
             echo "Waiting for the agent to listen..."
@@ -52,10 +87,19 @@ jobs:
               if curl -fsS http://127.0.0.1:3100/health; then
                 echo ""
                 echo "Health check passed on attempt $i."
+                rm -rf "$PREV" "$STAGE"
                 exit 0
               fi
               sleep 2
             done
+
             echo "Health check failed"
             sudo journalctl -u lankaprice-agent -n 50 --no-pager
+            if [ -d "$PREV" ]; then
+              rm -rf "$APP/dist.failed"
+              mv "$APP/dist" "$APP/dist.failed"
+              mv "$PREV" "$APP/dist"
+              sudo systemctl restart lankaprice-agent
+              echo "Restored the previous build after a failed health check."
+            fi
             exit 1
