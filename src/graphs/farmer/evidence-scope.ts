@@ -276,6 +276,11 @@ export function compactToolContent(name: string, envelope: ToolEnvelope): string
           authorityDomains: authorityDomainsFor(typeof row.source === "string" ? row.source : undefined, typeof row.url === "string" ? row.url : undefined),
           text: semanticSummary(text),
           ...(Array.isArray(row.image_urls) && row.image_urls.length ? { image_urls: row.image_urls.slice(0, 3) } : {}),
+          ...(typeof row.video_url === "string" && typeof row.video_title === "string" ? {
+            video_url: row.video_url,
+            video_title: row.video_title,
+            ...(typeof row.thumbnail_url === "string" ? { thumbnail_url: row.thumbnail_url } : {}),
+          } : {}),
         };
       }),
     };
@@ -323,7 +328,7 @@ export function foldToolContent(content: string): string {
       status?: string;
       meta?: { tool?: string };
       data?: {
-        blocks?: Array<{ text?: string; id?: string }>;
+        blocks?: Array<{ text?: string; id?: string; video_url?: string; video_title?: string; thumbnail_url?: string }>;
         candidates?: Array<{ title?: string }>;
         name?: string;
         district?: string;
@@ -340,6 +345,10 @@ export function foldToolContent(content: string): string {
     };
     const data = parsed.data ?? {};
     const facts = (data.blocks ?? []).slice(0, 2).map((block) => ({ id: block.id, summary: semanticSummary(String(block.text ?? "")) }));
+    const videos = new Map<string, { id?: string; video_url: string; video_title: string; thumbnail_url?: string }>();
+    for (const { id, video_url, video_title, thumbnail_url } of data.blocks ?? []) {
+      if (video_url && video_title && !videos.has(video_url)) videos.set(video_url, { id, video_url, video_title, thumbnail_url });
+    }
     const titles = (data.candidates ?? []).slice(0, 3).map((candidate) => candidate.title).filter(Boolean);
     // An official guide entry stays readable once it is old: it is the evidence a later step cites.
     const entry = data.section ? {
@@ -366,6 +375,7 @@ export function foldToolContent(content: string): string {
         ...entry,
         ...entries,
         ...photo,
+        ...(videos.size ? { videos: [...videos.values()].slice(0, 2) } : {}),
       },
       facts,
       titles,

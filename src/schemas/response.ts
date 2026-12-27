@@ -204,6 +204,7 @@ export const AnswerResponseSchema = z.object({
   usedTools: z.array(z.string()).optional(),
   report: z.array(z.object({
     type: z.enum(["text", "metric", "table", "evidence", "image", "video", "warning"]),
+    title: z.string().optional(),
     text: z.string().optional(),
     label: z.string().optional(),
     value: z.string().optional(),

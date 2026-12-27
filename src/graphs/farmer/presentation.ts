@@ -193,8 +193,8 @@ export function sectionLines(section: CheckedAnswer["sections"][number]): string
 
 /** The text the farmer reads: the answer first, then each section under its heading. */
 export function answerText(answer: CheckedAnswer): string {
-  const sections = answer.sections.filter((section) => section.title && section.lines.length).map((section) => [
-    section.title,
+  const sections = answer.sections.filter((section) => section.lines.length).map((section) => [
+    ...(section.title ? [section.title] : []),
     ...sectionLines(section),
   ]);
   return [
@@ -246,7 +246,15 @@ export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRec
     ...answer.images.map((image) => ({ type: "image" as const, url: image.url, caption: image.caption, source: sourceFor(image.url) })),
     ...others.filter((block) => block.type === "image"),
   ].filter((image, index, all) => all.findIndex((other) => other.url === image.url) === index).slice(0, 3);
-  const videos = (answer.videos ?? []).map((video) => ({
+  // search_rag has already applied the crop, score and relevance checks. A verified
+  // source card can still be rendered when the model omits it from its response.
+  const retrievedVideos = videoMetadataIn(records.filter((record) => record.name === "search_rag" &&
+    record.envelope.status === "OK").map((record) => record.envelope.data));
+  const videoByUrl = new Map((answer.videos ?? []).map((video) => [video.url, video]));
+  for (const [url, video] of retrievedVideos) {
+    if (!videoByUrl.has(url)) videoByUrl.set(url, { url, ...video });
+  }
+  const videos = [...videoByUrl.values()].slice(0, 2).map((video) => ({
     type: "video" as const,
     url: video.url,
     title: video.title,
