@@ -19,7 +19,12 @@ export class ApplicationError extends Error {
 }
 
 export function databaseUnavailable(cause: unknown): ApplicationError {
+  const detail = cause instanceof Error
+    ? cause.message
+    : cause && typeof cause === "object" && "message" in cause && typeof (cause as { message: unknown }).message === "string"
+      ? (cause as { message: string }).message
+      : String(cause);
   return new ApplicationError("DATABASE_UNAVAILABLE", "The verified price database is unavailable.", {
-    cause: cause instanceof Error ? cause.message : String(cause),
+    cause: detail,
   });
 }

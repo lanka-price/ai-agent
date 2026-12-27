@@ -2,7 +2,9 @@ import { PriceRepository } from "../../../application/ports/price-repository.js"
 import { ApplicationError, databaseUnavailable } from "../../../domain/errors.js";
 import { HistoryPage, HistoryQuery, PriceCoverage, PriceDimensions, PriceObservation } from "../../../domain/price.js";
 import { equivalentUnits } from "../../../domain/price-unit.js";
+import { logger } from "../../../observability/logger.js";
 import { getSupabasePublicClient } from "./client.js";
+import { cachedCoverage, isTimeout, rememberCoverage, withOneRetry } from "./price-query.js";
 
 interface HistoricalPriceRow {
   id: number | string;
@@ -72,7 +74,10 @@ export class SupabasePriceRepository implements PriceRepository {
       query
     ).limit(100);
     const { data, error } = await request;
-    if (error) throw databaseUnavailable(error);
+    if (error) {
+      logger.warn({ tool: "price.latest", error: error.message, code: error.code }, "Price database query failed");
+      throw databaseUnavailable(error);
+    }
     const rows = (data ?? []) as unknown as HistoricalPriceRow[];
     if (rows.length === 0) return [];
     const latestDate = rows[0].date;
@@ -96,7 +101,10 @@ export class SupabasePriceRepository implements PriceRepository {
       request = request.or(`date.lt.${query.cursor.date},and(date.eq.${query.cursor.date},id.lt.${query.cursor.id})`);
     }
     const { data, error } = await request.limit(limit + 1);
-    if (error) throw databaseUnavailable(error);
+    if (error) {
+      logger.warn({ tool: "price.history", error: error.message, code: error.code }, "Price database query failed");
+      throw databaseUnavailable(error);
+    }
     const rows = ((data ?? []) as unknown as HistoricalPriceRow[]).map(mapRow);
     const hasNext = rows.length > limit;
     const pageRows = rows.slice(0, limit);
@@ -108,6 +116,14 @@ export class SupabasePriceRepository implements PriceRepository {
   }
 
   public async coverage(query: PriceDimensions): Promise<PriceCoverage> {
+    const cached = cachedCoverage(query);
+    if (cached) return cached;
+    const value = await withOneRetry("price.coverage", () => this.readCoverage(query));
+    rememberCoverage(query, value);
+    return value;
+  }
+
+  private async readCoverage(query: PriceDimensions): Promise<PriceCoverage> {
     const client = getSupabasePublicClient();
     const countRequest = applyDimensions(client.from("historical_prices").select("id", { count: "exact", head: true }), query);
     const earliestRequest = applyDimensions(
@@ -120,7 +136,10 @@ export class SupabasePriceRepository implements PriceRepository {
     );
     const [countResult, earliestResult, latestResult] = await Promise.all([countRequest, earliestRequest, latestRequest]);
     const error = countResult.error ?? earliestResult.error ?? latestResult.error;
-    if (error) throw databaseUnavailable(error);
+    if (error) {
+      logger.warn({ tool: "price.coverage", error: error.message, code: error.code, timeout: isTimeout(error) }, "Price database query failed");
+      throw databaseUnavailable(error);
+    }
     return {
       recordCount: countResult.count ?? 0,
       earliestDate: earliestResult.data?.[0]?.date,
