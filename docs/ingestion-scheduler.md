@@ -44,7 +44,8 @@ the Inngest functions would spawn. Logs: `/home/ubuntu/logs/agri-ingest-*.log` p
 
 ## Embedding budget note
 
-The pipeline and farmer query embeddings share one Gemini key (free tier ≈ 1,000 embeddings/day).
-Measured: a disaster run ≈ 70 texts; steady-state weekly increments ≈ 0–300 texts. Worst case
-well under the ~700/day guard, so no source splitting is needed. Re-measure from
-`ingestion_state.last_stats.embedding.texts` before adding new sources.
+Ingestion embeddings use `AGRI_INGEST_EMBEDDING_API_KEY`. Live `search_rag` queries keep using
+`GEMINI_API_KEY`. The CLI refuses a non-dry run when the ingest key is unset, so a timer cannot
+fall back to the live query key. Each source checks the remaining daily budget (1,000 texts on
+the Pacific day) before embedding and stops cleanly when the next document would exceed it.
+Already written rows stay queryable. Re-measure from `ingestion_state.last_stats.embeddingTextsToday`.

@@ -9,6 +9,7 @@ import { detectLanguage, parsePdf } from "./parsers/pdf.js";
 import { SupabaseAgriWriter, type WriteStats } from "./supabaseWriter.js";
 import type { AgriDocType, AgriLanguage, EventChunk, ParsedAgriDocument } from "./types.js";
 import type { SupabaseAgriRepository } from "../repositories/supabase_agri_repository.js";
+import { pacificQuotaDay, textsRecordedToday } from "./quota.js";
 
 export interface IngestContext {
   crawler: PoliteCrawler;
@@ -113,7 +114,7 @@ export async function runSource(
   const startedAt = new Date().toISOString();
   const usageBefore = { ...(embedder.usage ?? { requests: 0, texts: 0, tokens: 0 }) };
   const embeddingTextLimit = ctx.embeddingTextLimit;
-  const state = source.key === "youtube" && !ctx.dryRun ? await repository.getState(source.key) : undefined;
+  const state = !ctx.dryRun ? await repository.getState(source.key) : undefined;
   for (const host of source.legacyTlsHosts ?? []) ctx.crawler.allowLegacyTls(host);
   const writer = new SupabaseAgriWriter(repository, embedder, {
     dryRun: ctx.dryRun,
@@ -192,16 +193,15 @@ export async function runSource(
     ctx.log(`${source.key}: embedded ${result.embedding.texts} texts in ${result.embedding.requests} requests (~${result.embedding.tokens} tokens)`);
   }
   if (!ctx.dryRun) {
-    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", dateStyle: "short" });
-    const priorTexts = state?.lastStats?.youtubeTextsToday;
-    const youtubeTextsToday = state?.lastRunAt && day.format(new Date(state.lastRunAt)) === day.format(new Date(startedAt)) &&
-      typeof priorTexts === "number" ? priorTexts : 0;
+    const today = pacificQuotaDay(new Date(startedAt));
+    const priorTexts = state ? textsRecordedToday(state, today) : 0;
+    const embeddingTextsToday = priorTexts + (result.embedding?.texts ?? 0);
     await repository.saveState({
       source: source.key,
       lastRunAt: startedAt,
       lastSuccessAt: result.failed === 0 && !result.stopped && (source.key !== "youtube" || result.processed > 0) ? startedAt : undefined,
-      lastStats: { ...result, errors: result.errors.slice(0, 10),
-        ...(source.key === "youtube" ? { youtubeTextsToday: youtubeTextsToday + (result.embedding?.texts ?? 0) } : {}) },
+      lastStats: { ...result, errors: result.errors.slice(0, 10), quotaDate: today, embeddingTextsToday,
+        ...(source.key === "youtube" ? { youtubeTextsToday: embeddingTextsToday } : {}) },
     });
   }
   return result;

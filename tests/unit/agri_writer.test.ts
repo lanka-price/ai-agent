@@ -47,6 +47,9 @@ class MemoryRepository {
     return this.rows.filter((row) => row.metadata.doc_type === "disaster_warning" && (row.metadata.valid_until ?? "9") < before).map((row) => row.id);
   }
   public states: unknown[] = [];
+  async getState() {
+    return undefined;
+  }
   async saveState(state: unknown) {
     this.states.push(state);
   }
@@ -333,5 +336,41 @@ describe("daily embedding quota", () => {
     expect(result.embedding).toEqual({ requests: usage.requests - 4, texts: usage.texts - 50, tokens: usage.tokens - 900 });
     expect(result.embedding!.texts).toBe(result.totals.inserted);
     expect((repo.states[0] as { lastStats: { embedding: unknown } }).lastStats.embedding).toEqual(result.embedding);
+  });
+
+  it("stops before embedding when the remaining daily budget is smaller than the next document, and keeps earlier rows", async () => {
+    const repo = new MemoryRepository();
+    const embedder = fakeEmbedder();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, embedder);
+    await writer.writeDocument("slgap", guide(), defaults);
+    const kept = repo.rows.length;
+    const calls = embedder.calls;
+    const source: SourceDefinition = {
+      key: "test", label: "test", cadence: "weekly",
+      discover: async () => [{
+        url: "https://example.org/next", title: "Next", format: "custom" as const, docType: "guide" as const, sourceName: "Test",
+        load: async () => ({ ...guide(), url: "https://example.org/next", images: [] }),
+      }],
+    };
+    const result = await runSource(source, {
+      crawler: new PoliteCrawler(), refresh: true, ocr: false, images: false, dryRun: false, embeddingTextLimit: 1, log: () => undefined,
+    }, repo as unknown as SupabaseAgriRepository, embedder);
+    expect(result.stopped).toBe("EMBEDDING_DAILY_QUOTA_GUARD");
+    expect(embedder.calls).toBe(calls);
+    expect(repo.rows).toHaveLength(kept);
+  });
+
+  it("does not embed a disaster bulletin that would exceed the remaining daily budget", async () => {
+    const repo = new MemoryRepository();
+    const embedder = fakeEmbedder();
+    const writer = new SupabaseAgriWriter(repo as unknown as SupabaseAgriRepository, embedder, {
+      allowEmbeddings: (count) => count <= 0,
+    });
+    await expect(writer.writeEvents(
+      [warning("landslide:badulla", "2026-12-20T10:00:00.000Z", "Level 2 for Badulla")],
+      { source_name: "NBRO", crop: null, district: null, doc_title: "Warning", source_url: "https://example.org/warning" },
+    )).rejects.toThrow(/EMBEDDING_DAILY_QUOTA_GUARD/);
+    expect(embedder.calls).toBe(0);
+    expect(repo.rows).toHaveLength(0);
   });
 });
