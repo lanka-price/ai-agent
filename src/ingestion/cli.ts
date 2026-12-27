@@ -4,6 +4,7 @@ import { config } from "../config/index.js";
 import { runSource, type IngestContext, type SourceRunResult } from "./pipeline.js";
 import { SOURCES, findSource } from "./sources.js";
 import { SupabaseAgriRepository } from "../repositories/supabase_agri_repository.js";
+import { INGEST_DAILY_TEXT_BUDGET, remainingEmbeddingTexts } from "./quota.js";
 
 const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => source.key).join("|")}|weekly|all> [options]
 
@@ -75,9 +76,11 @@ function expand(keys: string[]): string[] {
 
 export async function runIngestion(args: CliArgs, log: (message: string) => void = console.log): Promise<SourceRunResult[]> {
   const repository = new SupabaseAgriRepository();
+  if (!args.dryRun && !config.agriIngestEmbeddingApiKey) {
+    throw new Error("AGRI_INGEST_EMBEDDING_API_KEY is required; ingestion must not use the live query key.");
+  }
   const embedder = createEmbedder({ apiKey: config.agriIngestEmbeddingApiKey });
-  const keyName = config.agriIngestEmbeddingApiKey ? "AGRI_INGEST_EMBEDDING_API_KEY" : config.embeddingApiKey ? "EMBEDDING_API_KEY" : "GEMINI_API_KEY (shared with live queries)";
-  if (!args.dryRun) log(`embeddings: ${embedder.provider} ${embedder.model} using ${keyName}`);
+  if (!args.dryRun) log(`embeddings: ${embedder.provider} ${embedder.model} using AGRI_INGEST_EMBEDDING_API_KEY`);
   const crawler = new PoliteCrawler();
   const results: SourceRunResult[] = [];
   for (const key of expand(args.sources)) {
@@ -89,17 +92,12 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
       if (state?.lastSuccessAt) since = new Date(Date.parse(state.lastSuccessAt) - 3 * 86400_000).toISOString().slice(0, 10);
     }
     let embeddingTextLimit: number | undefined;
-    if (key === "youtube" && !args.dryRun) {
-      const quotaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", dateStyle: "short" });
-      const today = quotaDate.format(new Date());
-      const used = (await repository.getStates()).reduce((total, state) => {
-        const ranToday = state.lastRunAt && quotaDate.format(new Date(state.lastRunAt)) === today;
-        const embedding = state.lastStats?.embedding as { texts?: number } | undefined;
-        const count = state.lastStats?.youtubeTextsToday ?? embedding?.texts;
-        return total + (ranToday && typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0);
-      }, 0);
-      embeddingTextLimit = Math.min(args.maxEmbeddingTexts ?? 700, Math.max(0, 700 - used));
-      log(`youtube: shared ingestion guard 700, recorded today ${used}, this run may embed ${embeddingTextLimit}`);
+    if (!args.dryRun) {
+      const remaining = remainingEmbeddingTexts(await repository.getStates());
+      embeddingTextLimit = key === "youtube" && args.maxEmbeddingTexts !== undefined
+        ? Math.min(args.maxEmbeddingTexts, remaining)
+        : remaining;
+      log(`${key}: ingest embedding budget ${INGEST_DAILY_TEXT_BUDGET}, remaining today ${remaining}, this run may embed ${embeddingTextLimit}`);
     }
     const ctx: IngestContext = {
       crawler, since, limit: args.limit, refresh: args.refresh || args.all, ocr: args.ocr, images: args.images,

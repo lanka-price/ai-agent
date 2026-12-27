@@ -219,6 +219,9 @@ export class SupabaseAgriWriter {
       }
       toInsert.push({ event, replace: existing.map((row) => row.id) });
     }
+    if (toInsert.length && !this.options.dryRun && this.options.allowEmbeddings && !this.options.allowEmbeddings(toInsert.length)) {
+      throw new Error(`EMBEDDING_DAILY_QUOTA_GUARD: ${toInsert.length} new warnings exceed the remaining budget`);
+    }
     if (toInsert.length && !this.options.dryRun) {
       const embeddings = await this.embedder.embedDocuments(toInsert.map(({ event }) => event.content));
       const rows: NewAgriRow[] = toInsert.map(({ event }, index) => ({
