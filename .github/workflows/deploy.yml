@@ -16,9 +16,18 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
+      - run: npm run clean && npm run build
       - name: Record the source revision in the build
         run: git rev-parse HEAD > dist/BUILD_SHA
+      - name: Remove the previous build on the server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ubuntu
+          key: ${{ secrets.VM_SSH_KEY }}
+          script_stop: true
+          script: |
+            rm -rf /home/ubuntu/Price2New/PriceIntelligence/LankaPrice/dist
       - name: Upload compiled agent
         uses: appleboy/scp-action@v0.1.7
         with:
