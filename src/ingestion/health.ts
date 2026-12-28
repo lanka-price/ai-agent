@@ -15,7 +15,17 @@ export function warnForStaleSources(
   now = Date.now(),
 ): void {
   for (const state of states) {
-    if (!state.lastSuccessAt) continue;
+    if (!state.lastSuccessAt) {
+      // A source that has never succeeded is invisible to the age check. HARTI is in this state while its certificate is expired.
+      if (!state.lastRunAt && lastError(state.lastStats) === "none recorded") continue;
+      const lastRun = state.lastRunAt ? Date.parse(state.lastRunAt) : now;
+      const ageHours = Number.isFinite(lastRun) ? Math.floor((now - lastRun) / 3600_000) : 0;
+      log(
+        { source: state.source, ageHours, lastError: lastError(state.lastStats) },
+        "Agriculture ingestion source has never succeeded",
+      );
+      continue;
+    }
     const lastSuccess = Date.parse(state.lastSuccessAt);
     if (!Number.isFinite(lastSuccess)) continue;
     const ageMs = now - lastSuccess;

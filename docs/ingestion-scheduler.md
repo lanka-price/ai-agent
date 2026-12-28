@@ -24,8 +24,12 @@ cloud path is **dormant** as of 2026-12-25:
 |---|---|---|---|
 | `agri-ingest-disaster.timer` — 00:00, 12:00 daily | 05:30, 17:30 | `agri-ingest-disaster.service` | `node --max-old-space-size=384 dist/ingestion/cli.js --source disaster` |
 | `agri-ingest-weekly.timer` — Sat 20:30 weekly | Sunday 02:00 | `agri-ingest-weekly.service` | `node --max-old-space-size=512 dist/ingestion/cli.js --source weekly` |
+| `agri-ingest-harti.timer` — 04:00 daily | 09:30 | `agri-ingest-harti.service` | `node --max-old-space-size=384 dist/ingestion/cli.js --source harti` |
+| `agri-ingest-health.timer` — 04:30 daily | 10:00 | `agri-ingest-health.service` | `node dist/ingestion/cli.js --health` |
 
-Both timers are `Persistent=true` (a missed run fires at boot), and both run the same
+The HARTI timer retries the corpus source every day, after the 09:00 price backfill, so a renewed `harti.gov.lk` certificate is picked up without waiting for Sunday. The health timer logs a warning for a source whose last success is older than 48 hours, and for a source that has run and never succeeded. Price backfill already retries daily and emits the Datadog service check `lankaprice.job.status` for `price_backfill`. Unit files are in `ops/systemd/`.
+
+These timers are `Persistent=true` (a missed run fires at boot), and they run the same
 incremental pipeline (`src/ingestion/cli.ts`, heap caps from `src/ingestion/schedule.ts`) that
 the Inngest functions would spawn. Logs: `/home/ubuntu/logs/agri-ingest-*.log` plus
 `journalctl -u agri-ingest-disaster` / `-u agri-ingest-weekly`.
