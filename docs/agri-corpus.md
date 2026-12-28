@@ -66,6 +66,7 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
   Discovery prioritizes the Department of Agriculture's Krushi TV channel and Sinhala agriculture
   searches. The source attempts at most 50 captioned videos per run, filters entertainment and
   videos outside 60–1200 seconds, and labels generated transcripts `gemini_video` in metadata.
+  Transcription uses `AGRI_INGEST_EMBEDDING_API_KEY`, including on dry runs, and fails when that key is unset.
   Run `npm run ingest -- --source youtube --limit 5 --dry-run` to inspect counts without writes
   or embedding calls. For a first ingest use `npm run ingest -- --source youtube --limit 50`.
   Every source stops before a document whose new chunks would exceed the remaining daily ingest
