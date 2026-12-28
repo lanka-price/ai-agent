@@ -32,7 +32,7 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 | `parsers/disaster.ts` | DMC landslide (NBRO), situation, water-level and Met forecast/advisory PDFs → one event per district/station, ≤ 300 characters, normalized severity when present, and district for single-district weather text. |
 | `parsers/youtube.ts` | YouTube Data API search + Gemini transcription from the video URL. |
 | `chunker.ts` | 500–800 characters, 100-character sentence-boundary overlap, heading-first, short sections merged. |
-| `embedder.ts` | `EMBEDDING_PROVIDER` adapter: Gemini `gemini-embedding-001` (768-d, unit-normalised, document/query task types) or Cohere `embed-multilingual-v3.0` (1024-d, `search_document`/`search_query`, 96 texts per request, 429 backoff honouring `Retry-After`). Token-per-minute budget, retries; a daily-quota error stops the run cleanly. |
+| `embedder.ts` | `EMBEDDING_PROVIDER` adapter: Gemini `gemini-embedding-001` (768-d, unit-normalised, document/query task types, up to 100 texts per request; free-tier quota still counts each text) or Cohere `embed-multilingual-v3.0` (1024-d, `search_document`/`search_query`, 96 texts per request, 429 backoff honouring `Retry-After`). Token-per-minute budget, retries; a daily-quota error stops the run cleanly. |
 | `reembed.ts` | Fills the Cohere column for existing rows (`npm run reembed -- --run`), resuming from `.cache/reembed-cohere.json`. |
 | `supabaseWriter.ts` | Per document: unchanged chunks keep their rows, new chunks are embedded and inserted in batches of 100, vanished chunks are deleted. Per event: a newer bulletin for the same `event_key` replaces the row; warnings 2 days past `valid_until` are removed. |
 | `pipeline.ts`, `sources.ts`, `cli.ts` | Source definitions, incremental runs, CLI. |
@@ -118,12 +118,13 @@ Set `DISASTER_CRON_ENABLED=true` (and `AGRI_WEEKLY_CRON_ENABLED=true`) where Inn
 schema the model sees is unchanged.
 
 1. Price questions go straight to the archive path (`PRICE_QUESTION`).
-2. Embed the query, call `match_documents` for 8 hits, keep scores ≥ 0.35.
+2. Embed the query, call `match_documents` for 8 hits, keep scores at or above the provider's cutoff (`AGRI_MIN_SCORE_GEMINI` 0.35, `AGRI_MIN_SCORE_COHERE` 0.28). Each search logs the cutoff it applied.
 3. Drop hits for another crop or district than the farmer named.
 4. Questions about current conditions (today, now, warning…) are filtered to recent disaster-warning documents and require a warning whose `valid_until` is still in the future; otherwise fall back (`FRESH_DATA_NEEDED`).
 5. The evidence judge (when available) drops background and irrelevant hits.
 6. Return up to 3 blocks in the usual envelope (`id agri:<row>`, `title`, `source`, `text`, `url`, `relevanceType`) plus `image_urls` (≤ 3 per answer), `video_url`, `video_title`, `thumbnail_url`, duration metadata, dates and quality. Presented `videos[]` is capped at two and only tool-result video/thumbnail URLs pass provenance checks.
 7. `get_weather_data` adds active, non-expired corpus warnings for a resolved district after weather observations; if none match, the weather response has no warning section.
+8. When a farmer asks for a landslide or flood warning, none is active for the district and a current DMC situation report exists for it, the answer opens by saying so and shows that report with its date.
 
 Any fallback runs the previous RAG path unchanged and records the reason as `meta.corpusMiss`.
 Image URLs reach the answer through `presentation.ts`, which accepts `image_urls` keys.

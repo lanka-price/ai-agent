@@ -32,6 +32,9 @@ const configSchema = z.object({
   embeddingApiKey: z.string().optional(),
   // Cohere embeddings for agri_documents when EMBEDDING_PROVIDER=cohere.
   cohereApiKey: z.string().optional(),
+  // Minimum blended match_documents score per embedding provider. Cohere scores run about 0.08 below Gemini.
+  agriMinScoreGemini: z.coerce.number().min(0).max(1).default(0.35),
+  agriMinScoreCohere: z.coerce.number().min(0).max(1).default(0.28),
   agriIngestEmbeddingApiKey: z.string().optional(),
   agriQueryEmbeddingApiKey: z.string().optional(),
   agriEmbeddingModel: z.string().optional(),
@@ -125,6 +128,8 @@ const parsed = configSchema.safeParse({
   vectorStore: process.env.VECTOR_STORE,
   embeddingProvider: process.env.EMBEDDING_PROVIDER || undefined,
   cohereApiKey: process.env.COHERE_API_KEY || undefined,
+  agriMinScoreGemini: process.env.AGRI_MIN_SCORE_GEMINI || undefined,
+  agriMinScoreCohere: process.env.AGRI_MIN_SCORE_COHERE || undefined,
   embeddingModel: process.env.EMBEDDING_MODEL,
   agriIngestEmbeddingApiKey: process.env.AGRI_INGEST_EMBEDDING_API_KEY || undefined,
   agriQueryEmbeddingApiKey: process.env.AGRI_QUERY_EMBEDDING_API_KEY || undefined,
