@@ -466,6 +466,8 @@ const safe: SourceDefinition = {
           publishedDate: page.modified.slice(0, 10),
           maxPages: 60,
           maxOcrPages: 40,
+          // Scanned SAFE sheets OOM-kill pdftoppm on the 1 GB VM. Leave them pending_ocr.
+          ocr: false,
         });
       });
     }
