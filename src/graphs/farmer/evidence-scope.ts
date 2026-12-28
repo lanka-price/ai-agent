@@ -262,7 +262,20 @@ export function semanticSummary(text: string): string {
 export function compactToolContent(name: string, envelope: ToolEnvelope): string {
   const data = asRecord(envelope.data);
   let nextData: unknown = envelope.data;
-  if (data && Array.isArray(data.blocks)) {
+  const fallback = data && asRecord(data.situationFallback);
+  if (data && fallback) {
+    // The app prints the notice and the report itself, so the model only needs the status.
+    const { situationFallback: _hidden, ...rest } = data;
+    nextData = {
+      ...rest,
+      warningStatus: {
+        district: fallback.district,
+        noActiveWarnings: fallback.noActiveWarnings,
+        checkedAgainst: "Official disaster warning bulletins collected from the Disaster Management Centre and related Sri Lankan agencies",
+        note: "No such warning is currently active for this district. The app already opens the answer with this status and the general DMC situation report, so keep your reply to brief practical safety advice and do not restate the warning status.",
+      },
+    };
+  } else if (data && Array.isArray(data.blocks)) {
     nextData = {
       ...data,
       blocks: data.blocks.map((block) => {

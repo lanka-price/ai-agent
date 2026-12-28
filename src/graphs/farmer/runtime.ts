@@ -7,6 +7,7 @@ import { LangChainToolChat } from "./chat.js";
 import { priceFollowup, recallFocus, resolveFocus } from "./conversation.js";
 import { runFarmerAgent } from "./graph.js";
 import { productionTools } from "./production-tools.js";
+import { findSituationFallback } from "./warning-fallback.js";
 import { isPriceReasonQuestion } from "./price-movement.js";
 import { explicitPriceTarget, spotCommodity } from "./references.js";
 import { answersPendingQuestion, recallCase, type AnswerLanguage } from "./research-case.js";
@@ -194,6 +195,7 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
     chat: farmerChat,
     tools: productionTools,
     judgeEvidence,
+    situationFallback: (message, district) => findSituationFallback(message, district),
     budgets: isPriceTask(request.understanding?.task) || priceReason ? DEFAULT_BUDGETS : RESEARCH_BUDGETS,
     selectCapabilities: filter
       ? async (message) => {

@@ -5,6 +5,7 @@ import type { Intent } from "../../schemas/intent.js";
 import { AnswerResponseSchema, ClarificationResponseSchema, QuestionResponseSchema } from "../../schemas/response.js";
 import { NO_VERIFIED_PRICE_MESSAGE } from "../../tools/price/index.js";
 import { groupsForQuestion, toolByName, toolsFor } from "./catalog.js";
+import { askedWarnings, districtInText, situationFallbackIn, withSituationFallback } from "./warning-fallback.js";
 import { cultivationReply, dedupeSentences, observedWeatherReply, shouldReplaceCultivation, weatherReply } from "./answer-quality.js";
 import { isPriceReasonQuestion, priceMovementSummary, priceMovementTarget, type PriceMovement } from "./price-movement.js";
 import { spokenPriceAnalysis } from "./analysis-answer.js";
@@ -110,6 +111,8 @@ function carriedRecords(research: ResearchCase | undefined): ToolExecutionRecord
   return (research?.findings ?? []).flatMap((finding, index) => {
     try {
       const parsed = JSON.parse(finding.content) as Pick<ToolEnvelope, "status" | "data" | "warnings" | "nextActions" | "evidenceRefs" | "meta">;
+      // A warning status belongs to the question that asked for it.
+      if (parsed.data && typeof parsed.data === "object") delete (parsed.data as { warningStatus?: unknown }).warningStatus;
       return [{
         id: `${CARRIED_ID}${index}`, name: finding.tool, args: finding.args,
         envelope: {
@@ -682,7 +685,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       bag.route = "compose";
       return { bag };
     })
-    .addNode("compose_response", (state) => {
+    .addNode("compose_response", async (state) => {
       const bag = state.bag;
       bag.nodeTrace = [...bag.nodeTrace, "compose_response"];
       if (!bag.terminal && bag.presented) {
@@ -743,6 +746,19 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           actions: [],
           report: reportFromRecords(bag.executed, [...new Set(limitations)]),
         });
+      }
+      if (bag.terminal?.type === "answer" && askedWarnings(input.message).length) {
+        const current = bag.executed.filter((record) => !record.id.startsWith(CARRIED_ID));
+        let fallback = situationFallbackIn(current);
+        if (!fallback && deps.situationFallback && !current.some((record) => record.name === "get_weather_data")) {
+          const earlier = bag.executed.filter((record) => record.name === "get_weather_data").at(-1);
+          const district = districtInText(input.message)
+            ?? districtInText(String(earlier?.args.location ?? ""))
+            ?? districtInText(locatedName(bag.executed) ?? "")
+            ?? districtInText(blank(input.understanding?.location) ?? "");
+          fallback = await deps.situationFallback(input.message, district);
+        }
+        if (fallback) bag.terminal = withSituationFallback(bag.terminal, fallback, language);
       }
       emitProgress(input.runId, bag.tasks, "answer.completed", { tools: bag.toolTrace });
       return { bag };

@@ -52,6 +52,7 @@ npm run dev        # tsx watch
 | `PORT` | Local default `3000`; VM unit often forces `3100` |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_API_KEY` | Agri corpus embeddings (768-d; key defaults to `GEMINI_API_KEY`) |
 | `COHERE_API_KEY` | Cohere key for 1024-d agri corpus embeddings when `EMBEDDING_PROVIDER=cohere` |
+| `AGRI_MIN_SCORE_GEMINI` / `AGRI_MIN_SCORE_COHERE` | Minimum agri corpus relevance score per embedding provider (defaults 0.35 / 0.28) |
 | `AGRI_INGEST_EMBEDDING_API_KEY` | Optional separate key for bulk ingestion |
 | `DISASTER_CRON_ENABLED` / `AGRI_WEEKLY_CRON_ENABLED` | Inngest cron for disaster (12 h) and weekly corpus refresh |
 | `PERSISTENT_SESSION_MEMORY_ENABLED` | Durable conversation focus + research case across restarts (docs/sql/72_agent_session_memory.sql); falls back to in-memory when the table is absent |

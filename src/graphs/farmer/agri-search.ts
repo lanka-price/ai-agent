@@ -1,3 +1,4 @@
+import { config } from "../../config/index.js";
 import { detectCrop } from "../../ingestion/crops.js";
 import { pestTopics } from "../../ingestion/pest-topics.js";
 import { logger } from "../../observability/logger.js";
@@ -8,6 +9,8 @@ export interface AgriSearchDeps {
   embedQuery: (query: string) => Promise<number[]>;
   match: (embedding: number[], query: string, count: number, filter?: AgriMatchFilter) => Promise<AgriMatch[]>;
   now?: () => number;
+  /** Embedding provider that produced the query vector; picks the score cutoff. */
+  provider?: () => string;
 }
 
 export interface AgriBlock {
@@ -38,6 +41,11 @@ export type AgriSearchOutcome =
 
 /** Below this blended score the corpus has nothing on the question. */
 export const AGRI_MIN_SCORE = 0.35;
+
+export function agriMinScore(provider: string): number {
+  const cutoffs: Record<string, number> = { gemini: config.agriMinScoreGemini, cohere: config.agriMinScoreCohere };
+  return cutoffs[provider] ?? AGRI_MIN_SCORE;
+}
 const MAX_BLOCKS = 3;
 const MAX_IMAGES = 3;
 const TEXT_LIMIT = 480;
@@ -49,6 +57,7 @@ const PRICE = /\b(?:price|prices|cost|rate|rs\.?|rupees?|market rate)\b|මි�
 const defaultDeps: AgriSearchDeps = {
   embedQuery: (query) => agriRepository.embedQuery(query),
   match: (embedding, query, count, filter) => agriRepository.matchDocuments(embedding, query, count, filter),
+  provider: () => (config.embeddingProvider === "cohere" ? "cohere" : "gemini"),
 };
 
 function sameDistrict(a: string, b: string): boolean {
@@ -107,7 +116,11 @@ export async function searchAgriCorpus(
     return { kind: "fallback", reason: "UNAVAILABLE" };
   }
   const topScore = hits[0]?.score ?? 0;
-  hits = hits.filter((hit) => hit.score >= AGRI_MIN_SCORE);
+  const provider = deps.provider?.() ?? "gemini";
+  const minScore = agriMinScore(provider);
+  const candidates = hits.length;
+  hits = hits.filter((hit) => hit.score >= minScore);
+  logger.info({ provider, minScore, topScore: Number(topScore.toFixed(3)), kept: hits.length, candidates }, "Agri corpus score cutoff applied");
   if (!hits.length) return { kind: "fallback", reason: "LOW_SCORE", topScore };
 
   if (crop) hits = hits.filter((hit) => !hit.metadata.crop || hit.metadata.crop === crop).slice(0, 8);

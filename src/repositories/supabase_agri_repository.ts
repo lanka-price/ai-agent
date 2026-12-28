@@ -206,6 +206,17 @@ export class SupabaseAgriRepository {
     return (data ?? []).map((row) => ({ id: Number(row.id), contentHash: String(row.content_hash), metadata: row.metadata as AgriChunkMetadata }));
   }
 
+  /** Disaster bulletins of the given event types that have not expired, newest first. */
+  public async disasterEvents(eventTypes: string[]): Promise<Array<{ id: number; content: string; metadata: AgriChunkMetadata }>> {
+    const { data, error } = await this.client.from("agri_documents")
+      .select("id,content,metadata").eq("metadata->>doc_type", "disaster_warning")
+      .in("metadata->>event_type", eventTypes)
+      .or(`metadata->>valid_until.is.null,metadata->>valid_until.gte.${new Date().toISOString()}`)
+      .order("id", { ascending: false }).limit(PAGE);
+    if (error) failed("AGRI_READ_FAILED", error);
+    return (data ?? []).map((row) => ({ id: Number(row.id), content: String(row.content), metadata: row.metadata as AgriChunkMetadata }));
+  }
+
   /** Warnings whose validity ended before the cutoff. */
   public async expiredWarningIds(beforeIso: string): Promise<number[]> {
     const { data, error } = await this.client.from("agri_documents")

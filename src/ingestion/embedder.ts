@@ -102,23 +102,42 @@ export class TokenBudget {
   }
 }
 
+/** batchEmbedContents accepts at most 100 texts per request. */
+export const GEMINI_MAX_BATCH = 100;
+/** Free-tier Gemini counts every text in a batch against its 100 requests a minute. */
+const GEMINI_TEXTS_PER_MINUTE = 100;
+
 export class GeminiEmbedder implements Embedder {
   public readonly provider = "gemini";
   public readonly dimensions = AGRI_EMBEDDING_DIMENSIONS;
   public readonly usage: EmbeddingUsage = { requests: 0, texts: 0, tokens: 0 };
   private readonly client: GoogleGenAI;
   private readonly budget: TokenBudget;
+  private readonly textBudget: TokenBudget;
+  private readonly batchSize: number;
 
-  constructor(apiKey: string, public readonly model = "gemini-embedding-001", private readonly batchSize = 20, tokensPerMinute = 20_000) {
+  constructor(apiKey: string, public readonly model = "gemini-embedding-001", batchSize = GEMINI_MAX_BATCH, private readonly tokensPerMinute = 20_000) {
     this.client = new GoogleGenAI({ apiKey });
+    this.batchSize = Math.min(Math.max(1, Math.floor(batchSize)), GEMINI_MAX_BATCH);
     this.budget = new TokenBudget(tokensPerMinute);
+    this.textBudget = new TokenBudget(GEMINI_TEXTS_PER_MINUTE);
   }
 
   public async embedDocuments(texts: string[]): Promise<number[][]> {
     const out: number[][] = [];
-    for (let offset = 0; offset < texts.length; offset += this.batchSize) {
-      const batch = texts.slice(offset, offset + this.batchSize);
-      await this.budget.take(batch.reduce((sum, text) => sum + estimateTokens(text), 0));
+    for (let offset = 0; offset < texts.length;) {
+      // A full batch of long chunks can exceed the per-minute token quota on its own.
+      const start = offset;
+      let tokens = 0;
+      while (offset < texts.length && offset - start < this.batchSize) {
+        const next = estimateTokens(texts[offset]);
+        if (offset > start && tokens + next > this.tokensPerMinute) break;
+        tokens += next;
+        offset += 1;
+      }
+      const batch = texts.slice(start, offset);
+      await this.budget.take(tokens);
+      await this.textBudget.take(batch.length);
       out.push(...await this.embed(batch, "RETRIEVAL_DOCUMENT"));
     }
     return out;

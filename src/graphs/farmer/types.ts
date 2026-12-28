@@ -189,6 +189,8 @@ export interface FarmerDeps {
   /** Model-driven. Restricts which tool groups are visible. It does not choose the answer. */
   selectCapabilities?: (message: string) => Promise<CapabilityGroup[]>;
   judgeEvidence?: ToolContext["judgeEvidence"];
+  /** Finds a district situation report when a landslide or flood warning question has no active warning. */
+  situationFallback?: (message: string, district: string | undefined) => Promise<import("./warning-fallback.js").SituationFallback | undefined>;
   budgets?: FarmerBudgets;
   now?: () => number;
 }

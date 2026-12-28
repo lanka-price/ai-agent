@@ -15,6 +15,7 @@ import { researchPriceDrivers } from "./price-drivers.js";
 import { ShortLivedCache } from "../../services/research-cache.js";
 import { researchCropProblem } from "./crop-research.js";
 import { searchAgriCorpus, warningIsActive } from "./agri-search.js";
+import { askedWarnings, districtInText, findSituationFallback } from "./warning-fallback.js";
 import type { PriceFacts } from "./price-answer.js";
 import { htmlToBlocks, imagesFromHtml, selectBlocks } from "./evidence-ir.js";
 import { resolvePlace } from "./locations.js";
@@ -422,10 +423,18 @@ export const productionTools: FarmerTools = {
         case "get_weather_data": {
           const location = String(args.location);
           const result = await WeatherTool.getWeatherData({ location, daysBack: 7 });
-          if (result.status !== "OK" || !result.current) {
-            return { status: "UNAVAILABLE", warnings: [result.message], nextActions: ["discover_sources for official seasonal guidance", "do not invent rainfall"], meta: { tool: name, latencyMs: 0 } };
-          }
+          const asked = ctx.need?.originalMessage ?? "";
           const district = resolvePlace(location)?.district ?? districtFrom(ctx.prior);
+          const situationFallback = askedWarnings(asked).length
+            ? await findSituationFallback(asked, districtInText(location) ?? district ?? districtInText(asked) ?? ctx.need?.district)
+            : undefined;
+          if (result.status !== "OK" || !result.current) {
+            return {
+              status: "UNAVAILABLE",
+              ...(situationFallback ? { data: { situationFallback }, evidenceRefs: [situationFallback.id] } : {}),
+              warnings: [result.message], nextActions: ["discover_sources for official seasonal guidance", "do not invent rainfall"], meta: { tool: name, latencyMs: 0 },
+            };
+          }
           let activeWarnings: Array<{
             event_type?: string;
             district?: string;
@@ -471,8 +480,10 @@ export const productionTools: FarmerTools = {
               ...(result.current.humidityPct !== undefined ? { humidityPct: result.current.humidityPct } : {}),
               ...(result.current.rainfallMm !== undefined ? { rainfallMm: result.current.rainfallMm } : {}),
               ...(activeWarnings.length ? { activeWarnings } : {}),
+              ...(situationFallback ? { situationFallback } : {}),
             },
-            evidenceRefs: [`weather:${result.current.location}`, ...activeWarnings.map((warning) => `warning:${warning.source_url}`)],
+            evidenceRefs: [`weather:${result.current.location}`, ...activeWarnings.map((warning) => `warning:${warning.source_url}`),
+              ...(situationFallback ? [situationFallback.id] : [])],
             meta: { tool: name, latencyMs: 0 },
           };
         }
