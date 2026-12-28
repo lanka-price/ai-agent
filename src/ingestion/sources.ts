@@ -290,8 +290,9 @@ const youtube: SourceDefinition = {
   filtersSince: true,
   async discover(ctx) {
     if (!config.youtubeApiKey?.trim()) throw new Error("YOUTUBE_API_KEY is missing");
-    const transcribeKey = config.geminiApiKey;
-    if (!transcribeKey) throw new Error("GEMINI_API_KEY is required to transcribe public videos");
+    // Transcription spends ingestion quota, so it must never fall back to the live query key.
+    const transcribeKey = config.agriIngestEmbeddingApiKey?.trim();
+    if (!transcribeKey) throw new Error("AGRI_INGEST_EMBEDDING_API_KEY is required to transcribe public videos");
     const videos = await searchYoutube(config.youtubeApiKey, YOUTUBE_TERMS, {
       perTerm: 10, publishedAfter: ctx.since, channelId: DOA_KRUSHI_TV_CHANNEL_ID,
     });

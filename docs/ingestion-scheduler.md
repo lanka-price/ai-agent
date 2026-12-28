@@ -44,7 +44,7 @@ the Inngest functions would spawn. Logs: `/home/ubuntu/logs/agri-ingest-*.log` p
 
 ## Embedding budget note
 
-Ingestion embeddings use `AGRI_INGEST_EMBEDDING_API_KEY`. Live `search_rag` queries keep using
+Ingestion embeddings and YouTube transcription use `AGRI_INGEST_EMBEDDING_API_KEY`. Live `search_rag` queries keep using
 `GEMINI_API_KEY`. The CLI refuses a non-dry run when the ingest key is unset, so a timer cannot
 fall back to the live query key. Each source checks the remaining daily budget (1,000 texts on
 the Pacific day) before embedding and stops cleanly when the next document would exceed it.
