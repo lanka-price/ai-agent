@@ -4,7 +4,7 @@ import { config } from "../config/index.js";
 import { runSource, type IngestContext, type SourceRunResult } from "./pipeline.js";
 import { SOURCES, findSource } from "./sources.js";
 import { SupabaseAgriRepository } from "../repositories/supabase_agri_repository.js";
-import { INGEST_DAILY_TEXT_BUDGET, remainingEmbeddingTexts } from "./quota.js";
+import { ingestDailyTextCap, remainingEmbeddingTexts, usedEmbeddingTexts } from "./quota.js";
 
 const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => source.key).join("|")}|weekly|all> [options]
 
@@ -97,11 +97,14 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
       // The 1,000-text daily budget is Gemini's; Cohere is paced per minute by its adapter.
       embeddingTextLimit = key === "youtube" ? args.maxEmbeddingTexts : undefined;
     } else if (!args.dryRun) {
-      const remaining = remainingEmbeddingTexts(await repository.getStates());
+      const cap = ingestDailyTextCap(config.agriIngestPaidKey, config.agriDailyTextCap);
+      const states = await repository.getStates();
+      const used = usedEmbeddingTexts(states);
+      const remaining = remainingEmbeddingTexts(states, cap);
       embeddingTextLimit = key === "youtube" && args.maxEmbeddingTexts !== undefined
         ? Math.min(args.maxEmbeddingTexts, remaining)
         : remaining;
-      log(`${key}: ingest embedding budget ${INGEST_DAILY_TEXT_BUDGET}, remaining today ${remaining}, this run may embed ${embeddingTextLimit}`);
+      log(`${key}: ingest embedding cap ${cap}, used today ${used}, remaining today ${remaining}, this run may embed ${embeddingTextLimit}`);
     }
     const ctx: IngestContext = {
       crawler, since, limit: args.limit, refresh: args.refresh || args.all, ocr: args.ocr, images: args.images,
