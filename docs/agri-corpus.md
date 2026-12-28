@@ -55,6 +55,12 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 
 `weekly` = every source except `disaster`; `all` = every source.
 
+## Paid ingest key
+
+Ingestion and YouTube transcription use `AGRI_INGEST_EMBEDDING_API_KEY`. Live queries stay on `GEMINI_API_KEY`. With `AGRI_INGEST_PAID_KEY=true` the daily ceiling is 50,000 texts; `AGRI_DAILY_TEXT_CAP` overrides it. A free ingest key stays at 1,000 texts per Pacific day.
+
+Corpus on 2026-12-28 after the paid-key backlog run: 4,548 chunks. Disaster warnings 87, guides 1,927, product guides 219, research 185, textbooks 1,762, video transcripts 368. CIC, Hayleys and SAFE were added in that run. HARTI stayed at 2 reports because `harti.gov.lk` presented an expired certificate. FAO stored nothing: both discovered PDFs were not readable. Aphid-tagged images: 14.
+
 ### Known gaps
 
 - **NAICC books** (doa.gov.lk/naicc-books) are Google Drive links; Drive's robots.txt disallows `/uc` downloads.
