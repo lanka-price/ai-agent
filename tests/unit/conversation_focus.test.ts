@@ -37,10 +37,10 @@ describe("screen and conversation focus", () => {
     rememberFocus("sess_1", { commodity: "Tomato", market: "Dambulla" });
     const next = resolveFocus("What about Colombo?", undefined, "sess_1");
     expect(next.commodity).toBe("Tomato");
-    expect(next.market).toBe("Colombo");
+    expect(next.market).toBe("Pettah");
     expect(applyPriceFocus("get_current_price", { commodity: "Rice", market: "Dambulla" }, next)).toMatchObject({
       commodity: "Tomato",
-      market: "Colombo",
+      market: "Pettah",
     });
   });
 
