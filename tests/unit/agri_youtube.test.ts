@@ -153,6 +153,7 @@ it("skips a short upload, vlog or missing caption without transcribing it", asyn
   expect(youtubeSkipReason(video)).toBeUndefined();
   expect(youtubeSkipReason({ ...video, durationSeconds: 59 })).toBe("duration outside 60s–1200s");
   expect(youtubeSkipReason({ ...video, title: "Weekend vlog" })).toBe("entertainment title");
+  expect(youtubeSkipReason({ ...video, title: "Pol Sambol පොල් සම්බෝල" })).toBe("cooking title");
   expect(youtubeSkipReason({ ...video, title: "ආණ්ඩුවට ඡන්දය දුන් ගොවියෝ අද කියන කතා" })).toBe("political coverage");
   expect(youtubeSkipReason({ ...video, title: "Life in My Korean Village" })).toBe("no agriculture topic in title");
   expect(youtubeSkipReason({ ...video, title: "තක්කාලි වගාව" })).toBeUndefined();

@@ -298,7 +298,7 @@ const youtube: SourceDefinition = {
     if (!transcribeKey) throw new Error("AGRI_INGEST_EMBEDDING_API_KEY is required to transcribe public videos");
     const batch3 = ctx.youtubeBatch === 3;
     const videos = await searchYoutube(config.youtubeApiKey, batch3 ? YOUTUBE_BATCH3_TERMS : YOUTUBE_TERMS, {
-      perTerm: 10, publishedAfter: ctx.since, channelId: batch3 ? undefined : DOA_KRUSHI_TV_CHANNEL_ID,
+      perTerm: batch3 ? 20 : 10, publishedAfter: ctx.since, channelId: batch3 ? undefined : DOA_KRUSHI_TV_CHANNEL_ID,
     });
     if (batch3) ctx.log(`youtube: batch 3 terms ${YOUTUBE_BATCH3_TERMS.join(", ")}`);
     const usable = videos.filter((video) => {
