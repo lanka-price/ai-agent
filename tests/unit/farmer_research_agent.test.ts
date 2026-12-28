@@ -329,6 +329,40 @@ describe("research agent", () => {
     }
   });
 
+  it("marks restored weather as an earlier reading so a follow-up asks again", async () => {
+    const tools = toolsOf(async (name) => ok(name, {
+      location: "Welimada", source: "OpenWeatherMap", observedAt: "2026-12-28T10:00:00Z", condition: "Rain", temperatureC: 22,
+    }, ["weather:Welimada"]));
+    await runFarmerAgent(
+      { message: "What is the weather in Welimada?", language: "en", sessionId: "case-weather-stale" },
+      {
+        chat: chatOf(async ({ messages }) => messages.some((message) => message.role === "tool")
+          ? { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
+              summary: "Welimada is raining.", sections: [], metrics: [], images: [], limitations: [],
+            } }] }
+          : { text: "", toolCalls: [{ id: "weather", name: "get_weather_data", args: { location: "Welimada" } }] }),
+        tools,
+      },
+    );
+
+    let note = "";
+    await runFarmerAgent(
+      { message: "weather eka balala kiyanna", language: "en", sessionId: "case-weather-stale" },
+      {
+        chat: chatOf(async ({ messages }) => {
+          const earlier = messages.find((message) => message.role === "tool" && message.toolCallId.startsWith("earlier:"));
+          if (earlier && !note) note = earlier.content;
+          return { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
+            summary: "The earlier reading is not current.", sections: [], metrics: [], images: [], limitations: [],
+          } }] };
+        }),
+        tools,
+      },
+    );
+    expect(note).toContain("Call get_weather_data again");
+    expect(note).toContain("2026-12-28T10:00:00Z");
+  });
+
   it("stops offering questions after the case limit and answers with what it has", async () => {
     const worked = openCase("case-limit", "en", field)!;
     for (let index = 0; index < MAX_CASE_QUESTIONS; index += 1) noteQuestion(worked, `Question ${index + 1}?`, ["Yes", "No"]);
