@@ -55,6 +55,12 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 
 `weekly` = every source except `disaster`; `all` = every source.
 
+## Paid ingest key
+
+Ingestion and YouTube transcription use `AGRI_INGEST_EMBEDDING_API_KEY`. Live queries stay on `GEMINI_API_KEY`. With `AGRI_INGEST_PAID_KEY=true` the daily ceiling is 50,000 texts; `AGRI_DAILY_TEXT_CAP` overrides it. A free ingest key stays at 1,000 texts per Pacific day.
+
+Corpus on 2026-12-28 after the paid-key backlog run: 4,548 chunks. Disaster warnings 87, guides 1,927, product guides 219, research 185, textbooks 1,762, video transcripts 368. CIC, Hayleys and SAFE were added in that run. HARTI stayed at 2 reports because `harti.gov.lk` presented an expired certificate. FAO stored nothing: both discovered PDFs were not readable. Aphid-tagged images: 14.
+
 ### Known gaps
 
 - **NAICC books** (doa.gov.lk/naicc-books) are Google Drive links; Drive's robots.txt disallows `/uc` downloads.
@@ -71,9 +77,11 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
   Run `npm run ingest -- --source youtube --limit 5 --dry-run` to inspect counts without writes
   or embedding calls. For a first ingest use `npm run ingest -- --source youtube --limit 50`.
   Every source stops before a document whose new chunks would exceed the remaining daily ingest
-  budget (1,000 texts on the ingest key, Pacific day). `--max-embedding-texts N` can lower a
+  budget. A free ingest key allows 1,000 texts per Pacific day. A paid ingest key
+  (`AGRI_INGEST_PAID_KEY=true`) allows 50,000 unless `AGRI_DAILY_TEXT_CAP` is set. Each run logs
+  the cap, texts used today, and the remaining allowance. `--max-embedding-texts N` can lower a
   YouTube run's allowance. Partial runs save a stop marker and leave the success checkpoint in place.
-- **Free-tier Gemini embeddings**: 1,000 requests per day per project, counted per text. A full crawl is about 5,000 chunks, so on a free key it completes over several daily runs (each run stops at the quota and the next resumes). Give ingestion and live queries keys from different Google projects: `AGRI_INGEST_EMBEDDING_API_KEY` for the CLI, `AGRI_QUERY_EMBEDDING_API_KEY` for `search_rag` (both fall back to `EMBEDDING_API_KEY`, then `GEMINI_API_KEY`). Each run logs `embedded N texts in M requests` per source and an `[embedding usage]` total, and stores the per-source numbers in `ingestion_state.last_stats.embedding`.
+- **Gemini embeddings**: counted per text. A free key allows 1,000 texts per day per project, so a full crawl finishes over several daily runs. A paid ingest key removes that free-tier stop; the software ceiling remains as billing protection. Give ingestion and live queries keys from different Google projects: `AGRI_INGEST_EMBEDDING_API_KEY` for the CLI, `AGRI_QUERY_EMBEDDING_API_KEY` for `search_rag` (both fall back to `EMBEDDING_API_KEY`, then `GEMINI_API_KEY`). Each run logs `embedded N texts in M requests` per source and an `[embedding usage]` total, and stores the per-source numbers in `ingestion_state.last_stats.embedding`.
 
 ## Moving to Cohere embeddings
 

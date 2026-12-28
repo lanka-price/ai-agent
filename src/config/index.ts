@@ -36,6 +36,9 @@ const configSchema = z.object({
   agriMinScoreGemini: z.coerce.number().min(0).max(1).default(0.35),
   agriMinScoreCohere: z.coerce.number().min(0).max(1).default(0.28),
   agriIngestEmbeddingApiKey: z.string().optional(),
+  // Paid ingest key: raise the daily text ceiling. Unset keeps the free-tier 1,000-text guard.
+  agriIngestPaidKey: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  agriDailyTextCap: z.coerce.number().int().positive().optional(),
   agriQueryEmbeddingApiKey: z.string().optional(),
   agriEmbeddingModel: z.string().optional(),
   agriImageBucket: z.string().min(3).default("agri-images"),
@@ -132,6 +135,8 @@ const parsed = configSchema.safeParse({
   agriMinScoreCohere: process.env.AGRI_MIN_SCORE_COHERE || undefined,
   embeddingModel: process.env.EMBEDDING_MODEL,
   agriIngestEmbeddingApiKey: process.env.AGRI_INGEST_EMBEDDING_API_KEY || undefined,
+  agriIngestPaidKey: process.env.AGRI_INGEST_PAID_KEY,
+  agriDailyTextCap: process.env.AGRI_DAILY_TEXT_CAP || undefined,
   agriQueryEmbeddingApiKey: process.env.AGRI_QUERY_EMBEDDING_API_KEY || undefined,
   embeddingApiKey: process.env.EMBEDDING_API_KEY || undefined,
   agriEmbeddingModel: process.env.AGRI_EMBEDDING_MODEL || undefined,
