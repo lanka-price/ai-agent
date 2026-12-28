@@ -11,7 +11,7 @@ import {
 import { figureCaption, type Run } from "../../src/ingestion/parsers/pdf.js";
 import { isoDurationSeconds, transcriptSections } from "../../src/ingestion/parsers/youtube.js";
 import { CERTIFICATE_TEXT, pestTopics } from "../../src/ingestion/pest-topics.js";
-import { encodeHref, parseHartiListing, parseWpJson } from "../../src/ingestion/sources.js";
+import { encodeHref, faoPdfUrl, parseHartiListing, parseWpJson } from "../../src/ingestion/sources.js";
 import { docSlug } from "../../src/ingestion/supabaseWriter.js";
 
 const sentence = (n: number) => `Sentence number ${n} explains one step of banana cultivation in plain words for farmers.`;
@@ -295,6 +295,20 @@ describe("PDF figure captions", () => {
   it("falls back to the text printed beside an uncaptioned figure", () => {
     const runs = [run("SL-GAP සහතිකකරණය මගින් ගොවිපළ", 200, 150, 290)];
     expect(figureCaption(figure, runs)).toBe("SL-GAP සහතිකකරණය මගින් ගොවිපළ");
+  });
+});
+
+describe("FAO PDF URL", () => {
+  it("turns the HTML bitstream download into the PDF content URL", () => {
+    expect(faoPdfUrl("http://openknowledge.fao.org/bitstreams/692d8626-9640-4710-a1b3-a5d65251fdf5/download"))
+      .toBe("https://openknowledge.fao.org/server/api/core/bitstreams/692d8626-9640-4710-a1b3-a5d65251fdf5/content");
+    expect(faoPdfUrl(undefined)).toBeUndefined();
+  });
+
+  it("allows the bitstream content path that robots.txt names", () => {
+    const robots = parseRobots("User-agent: *\nAllow: /server/api/core/bitstreams\nDisallow: /server/api/*\n");
+    expect(robotsAllows(robots, "/server/api/core/bitstreams/692d8626-9640-4710-a1b3-a5d65251fdf5/content")).toBe(true);
+    expect(robotsAllows(robots, "/server/api/core/items")).toBe(false);
   });
 });
 

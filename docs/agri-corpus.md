@@ -50,7 +50,7 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 | `safe` | DOA–JICA SAFE project: per-crop pest and disease pages (bean, brinjal, cabbage, potato, tomato), pesticide manual, fertilizer booklet, sticky traps, yellow bulbs | Pages come from `?rest_route` (pretty permalinks 404) 20 at a time (the server's PHP limit is 30 s). |
 | `hayleys` | Hayleys Agriculture farmer guides and crop-solution pages | `product_guide`. |
 | `cic` | CIC Holdings crop protection, nutrition and seed pages | `product_guide`. |
-| `fao` | FAO Sri Lanka publications on OpenKnowledge | Item pages only (robots.txt blocks the API); PDF from `citation_pdf_url`; first 16 pages. |
+| `fao` | FAO Sri Lanka publications on OpenKnowledge | Item pages are HTML. `citation_pdf_url` points at `/bitstreams/<uuid>/download`, which now returns that HTML shell. The loader rewrites it to `/server/api/core/bitstreams/<uuid>/content`, which robots.txt allows and which returns the PDF. First 16 pages. |
 | `youtube` | Sinhala videos for කුඹුරු වගා, පළිබෝධ පාලනය, කාබනික වගා, මිරිස් වගා | Needs `YOUTUBE_API_KEY`. Captioned videos of 1–20 minutes only. |
 
 `weekly` = every source except `disaster`; `all` = every source.
@@ -59,7 +59,7 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 
 Ingestion and YouTube transcription use `AGRI_INGEST_EMBEDDING_API_KEY`. Live queries stay on `GEMINI_API_KEY`. With `AGRI_INGEST_PAID_KEY=true` the daily ceiling is 50,000 texts; `AGRI_DAILY_TEXT_CAP` overrides it. A free ingest key stays at 1,000 texts per Pacific day.
 
-Corpus on 2026-12-28 after the paid-key backlog run: 4,548 chunks. Disaster warnings 87, guides 1,927, product guides 219, research 185, textbooks 1,762, video transcripts 368. CIC, Hayleys and SAFE were added in that run. HARTI stayed at 2 reports because `harti.gov.lk` presented an expired certificate. FAO stored nothing: both discovered PDFs were not readable. Aphid-tagged images: 14.
+Corpus on 2026-12-28 after the paid-key backlog run: 4,548 chunks. Disaster warnings 87, guides 1,927, product guides 219, research 185, textbooks 1,762, video transcripts 368. CIC, Hayleys and SAFE were added in that run. HARTI stayed at 2 reports because `harti.gov.lk` presented an expired certificate. FAO stored nothing: both downloads were the HTML repository shell, not the PDFs. Aphid-tagged images: 14.
 
 ### Known gaps
 

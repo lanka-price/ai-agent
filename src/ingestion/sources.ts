@@ -528,7 +528,20 @@ const FAO_COUNTRY = ["https://www.fao.org/srilanka/en/", "https://www.fao.org/sr
 /** Funding appeals, programme frameworks and urban food-waste studies are not farming advice. */
 const FAO_SKIP = /urgent call|country programming framework|food waste/i;
 
-/** FAO Sri Lanka publications. OpenKnowledge robots.txt only allows item pages and bitstream downloads, not its API. */
+/**
+ * OpenKnowledge publishes citation_pdf_url as /bitstreams/<uuid>/download.
+ * That path now returns the HTML repository shell. The file itself is the
+ * robots-allowed bitstream content URL.
+ */
+export function faoPdfUrl(citation: string | undefined): string | undefined {
+  if (!citation?.trim()) return undefined;
+  const absolute = citation.trim().replace(/^http:/, "https:");
+  const bitstream = absolute.match(/openknowledge\.fao\.org\/bitstreams\/([0-9a-f-]{36})\/download/i);
+  if (bitstream) return `https://openknowledge.fao.org/server/api/core/bitstreams/${bitstream[1]}/content`;
+  return absolute.startsWith("https://openknowledge.fao.org/") ? absolute : undefined;
+}
+
+/** FAO Sri Lanka publications. Item pages are HTML; the PDF is the bitstream content URL. */
 const fao: SourceDefinition = {
   key: "fao",
   label: "FAO Sri Lanka publications",
@@ -555,11 +568,12 @@ const fao: SourceDefinition = {
       async load(innerCtx, workDir) {
         const { html } = await fetchHtml(innerCtx, url);
         const $ = load(html);
-        const pdfUrl = $("meta[name='citation_pdf_url']").attr("content")?.replace(/^http:/, "https:");
+        const pdfUrl = faoPdfUrl($("meta[name='citation_pdf_url']").attr("content"));
         if (!pdfUrl) return undefined;
         const year = $("meta[name='citation_publication_date']").attr("content")?.match(/\d{4}/)?.[0];
         const pdf = await innerCtx.crawler.download(pdfUrl, { maxBytes: 40 * 1024 * 1024 });
         if (pdf.status !== 200) throw new Error(`HTTP_${pdf.status}`);
+        if (pdf.body.subarray(0, 5).toString("latin1") !== "%PDF-") throw new Error("FAO_NOT_PDF");
         const parsed = await parsePdf(pdf.body, url, { workDir, title, language: "en", ocr: innerCtx.ocr, images: innerCtx.images, maxPages: 16, maxOcrPages: 10 });
         return { ...parsed, publishedDate: year ? `${year}-01-01` : parsed.publishedDate };
       },
