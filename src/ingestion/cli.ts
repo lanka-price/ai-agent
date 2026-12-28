@@ -76,11 +76,12 @@ function expand(keys: string[]): string[] {
 
 export async function runIngestion(args: CliArgs, log: (message: string) => void = console.log): Promise<SourceRunResult[]> {
   const repository = new SupabaseAgriRepository();
-  if (!args.dryRun && !config.agriIngestEmbeddingApiKey) {
+  const cohere = config.embeddingProvider === "cohere";
+  if (!args.dryRun && !cohere && !config.agriIngestEmbeddingApiKey) {
     throw new Error("AGRI_INGEST_EMBEDDING_API_KEY is required; ingestion must not use the live query key.");
   }
   const embedder = createEmbedder({ apiKey: config.agriIngestEmbeddingApiKey });
-  if (!args.dryRun) log(`embeddings: ${embedder.provider} ${embedder.model} using AGRI_INGEST_EMBEDDING_API_KEY`);
+  if (!args.dryRun) log(`embeddings: ${embedder.provider} ${embedder.model} using ${cohere ? "COHERE_API_KEY" : "AGRI_INGEST_EMBEDDING_API_KEY"}`);
   const crawler = new PoliteCrawler();
   const results: SourceRunResult[] = [];
   for (const key of expand(args.sources)) {
@@ -92,7 +93,10 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
       if (state?.lastSuccessAt) since = new Date(Date.parse(state.lastSuccessAt) - 3 * 86400_000).toISOString().slice(0, 10);
     }
     let embeddingTextLimit: number | undefined;
-    if (!args.dryRun) {
+    if (!args.dryRun && cohere) {
+      // The 1,000-text daily budget is Gemini's; Cohere is paced per minute by its adapter.
+      embeddingTextLimit = key === "youtube" ? args.maxEmbeddingTexts : undefined;
+    } else if (!args.dryRun) {
       const remaining = remainingEmbeddingTexts(await repository.getStates());
       embeddingTextLimit = key === "youtube" && args.maxEmbeddingTexts !== undefined
         ? Math.min(args.maxEmbeddingTexts, remaining)

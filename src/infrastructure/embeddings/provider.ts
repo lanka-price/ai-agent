@@ -21,8 +21,13 @@ async function retryTransient<T>(operation: () => Promise<T>, attempts = 3): Pro
   throw last;
 }
 
+/** EMBEDDING_PROVIDER=cohere switches agri_documents only; the document_chunks archive stays on Gemini. */
+export function archiveEmbeddingProvider(): Exclude<typeof config.embeddingProvider, "cohere"> {
+  return config.embeddingProvider === "cohere" ? "google" : config.embeddingProvider;
+}
+
 export class LangChainEmbeddingProvider implements EmbeddingProvider {
-  public readonly providerId = config.embeddingProvider;
+  public readonly providerId = archiveEmbeddingProvider();
   public readonly modelId = config.embeddingModel;
   public readonly dimensions = config.embeddingDimensions;
   private readonly googleClient?: GoogleGenAI;
@@ -32,8 +37,6 @@ export class LangChainEmbeddingProvider implements EmbeddingProvider {
     if (this.providerId === "google") {
       if (!config.geminiApiKey) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: GEMINI_API_KEY is missing.");
       this.googleClient = new GoogleGenAI({ apiKey: config.geminiApiKey });
-    } else if (this.providerId === "cohere") {
-      throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: the document_chunks archive is embedded with Gemini or OpenAI, not Cohere.");
     } else {
       if (!config.openaiApiKey) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: OPENAI_API_KEY is missing.");
       this.openaiClient = new OpenAIEmbeddings({ apiKey: config.openaiApiKey, model: this.modelId, dimensions: this.dimensions });
@@ -104,5 +107,5 @@ export async function embeddingProviderHealth(): Promise<{ status: "ok" | "unava
       healthCache = { checkedAt: Date.now(), status: "unavailable", detail: error instanceof Error ? error.message : String(error) };
     }
   }
-  return { status: healthCache.status, provider: config.embeddingProvider, model: config.embeddingModel, dimensions: config.embeddingDimensions, detail: healthCache.detail };
+  return { status: healthCache.status, provider: archiveEmbeddingProvider(), model: config.embeddingModel, dimensions: config.embeddingDimensions, detail: healthCache.detail };
 }

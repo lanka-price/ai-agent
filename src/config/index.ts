@@ -30,6 +30,8 @@ const configSchema = z.object({
   embeddingModel: z.string().default("gemini-embedding-2"),
   // agri_documents (search_rag corpus). Falls back to GEMINI_API_KEY for the Gemini adapter.
   embeddingApiKey: z.string().optional(),
+  // Cohere embeddings for agri_documents when EMBEDDING_PROVIDER=cohere.
+  cohereApiKey: z.string().optional(),
   agriIngestEmbeddingApiKey: z.string().optional(),
   agriQueryEmbeddingApiKey: z.string().optional(),
   agriEmbeddingModel: z.string().optional(),
@@ -121,7 +123,8 @@ const parsed = configSchema.safeParse({
   corsOrigins: process.env.CORS_ORIGINS,
   ingestionApiKey: process.env.INGESTION_API_KEY,
   vectorStore: process.env.VECTOR_STORE,
-  embeddingProvider: process.env.EMBEDDING_PROVIDER,
+  embeddingProvider: process.env.EMBEDDING_PROVIDER || undefined,
+  cohereApiKey: process.env.COHERE_API_KEY || undefined,
   embeddingModel: process.env.EMBEDDING_MODEL,
   agriIngestEmbeddingApiKey: process.env.AGRI_INGEST_EMBEDDING_API_KEY || undefined,
   agriQueryEmbeddingApiKey: process.env.AGRI_QUERY_EMBEDDING_API_KEY || undefined,

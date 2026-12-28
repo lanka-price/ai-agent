@@ -178,6 +178,7 @@ export async function runSource(
       ctx.log(`  failed ${message}`);
       if (message.includes("EMBEDDING_DAILY_QUOTA_GUARD")) result.stopped = "EMBEDDING_DAILY_QUOTA_GUARD";
       else if (message.includes("EMBEDDING_DAILY_QUOTA")) result.stopped = "EMBEDDING_DAILY_QUOTA";
+      else if (message.includes("EMBEDDING_RATE_LIMITED")) result.stopped = "EMBEDDING_RATE_LIMITED";
     } finally {
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }

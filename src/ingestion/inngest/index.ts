@@ -7,6 +7,7 @@ import { FetchResult } from "../../search/fetch/engine.js";
 import { startIngestion } from "../schedule.js";
 import { SupabaseAgriRepository } from "../../repositories/supabase_agri_repository.js";
 import { warnForStaleSources } from "../health.js";
+import { archiveEmbeddingProvider } from "../../infrastructure/embeddings/provider.js";
 import { cleanupExpiredSessionMemory } from "../../graphs/farmer/session-memory.js";
 
 type StepFetchResult = Omit<FetchResult, "body"> & { bodyBase64?: string };
@@ -100,7 +101,7 @@ export const ingestSourceDocument = inngest.createFunction(
         revisionId: persistence.prepared.revisionId, storageObject: persistence.input.storageObjectPath,
         pageCount: persistence.input.pageCount, tablesExtracted: persistence.input.tablesExtracted,
         contentHash: persistence.input.contentHash,
-        chunkCount: stored, embeddingProvider: config.embeddingProvider, embeddingModel: config.embeddingModel,
+        chunkCount: stored, embeddingProvider: archiveEmbeddingProvider(), embeddingModel: config.embeddingModel,
         vectorStore: config.vectorStore, durationMs: Date.now() - started }, "Completed persistent source ingestion");
       return { runId: request.runId, documentId, revisionId: persistence.prepared.revisionId, status: "COMPLETE", chunks: stored };
     } catch (error) {

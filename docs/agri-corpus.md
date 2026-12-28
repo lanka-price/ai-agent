@@ -32,7 +32,8 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 | `parsers/disaster.ts` | DMC landslide (NBRO), situation, water-level and Met forecast/advisory PDFs → one event per district/station, ≤ 300 characters, normalized severity when present, and district for single-district weather text. |
 | `parsers/youtube.ts` | YouTube Data API search + Gemini transcription from the video URL. |
 | `chunker.ts` | 500–800 characters, 100-character sentence-boundary overlap, heading-first, short sections merged. |
-| `embedder.ts` | `EMBEDDING_PROVIDER` adapter: Gemini `gemini-embedding-001` (768-d, unit-normalised, document/query task types) or Cohere. Token-per-minute budget, retries; a daily-quota error stops the run cleanly. |
+| `embedder.ts` | `EMBEDDING_PROVIDER` adapter: Gemini `gemini-embedding-001` (768-d, unit-normalised, document/query task types) or Cohere `embed-multilingual-v3.0` (1024-d, `search_document`/`search_query`, 96 texts per request, 429 backoff honouring `Retry-After`). Token-per-minute budget, retries; a daily-quota error stops the run cleanly. |
+| `reembed.ts` | Fills the Cohere column for existing rows (`npm run reembed -- --run`), resuming from `.cache/reembed-cohere.json`. |
 | `supabaseWriter.ts` | Per document: unchanged chunks keep their rows, new chunks are embedded and inserted in batches of 100, vanished chunks are deleted. Per event: a newer bulletin for the same `event_key` replaces the row; warnings 2 days past `valid_until` are removed. |
 | `pipeline.ts`, `sources.ts`, `cli.ts` | Source definitions, incremental runs, CLI. |
 | `schedule.ts`, `inngest/index.ts` | Inngest cron: disaster every 12 h, weekly sources Sunday 02:00 Asia/Colombo, plus a daily stale-source check (>48 h) that logs a warning with source, age, and last error. Ingestion runs as detached heap-capped CLI processes with PID locks. |
@@ -73,6 +74,15 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
   budget (1,000 texts on the ingest key, Pacific day). `--max-embedding-texts N` can lower a
   YouTube run's allowance. Partial runs save a stop marker and leave the success checkpoint in place.
 - **Free-tier Gemini embeddings**: 1,000 requests per day per project, counted per text. A full crawl is about 5,000 chunks, so on a free key it completes over several daily runs (each run stops at the quota and the next resumes). Give ingestion and live queries keys from different Google projects: `AGRI_INGEST_EMBEDDING_API_KEY` for the CLI, `AGRI_QUERY_EMBEDDING_API_KEY` for `search_rag` (both fall back to `EMBEDDING_API_KEY`, then `GEMINI_API_KEY`). Each run logs `embedded N texts in M requests` per source and an `[embedding usage]` total, and stores the per-source numbers in `ingestion_state.last_stats.embedding`.
+
+## Moving to Cohere embeddings
+
+1. Deploy this code with `EMBEDDING_PROVIDER` still on Gemini. It writes Gemini vectors to `embedding_gemini` once that column exists.
+2. Apply `docs/sql/73_embedding_cohere.sql`. Gemini vectors move to `embedding_gemini` and `embedding` becomes `vector(1024)`. `match_documents` searches the column that matches the query vector's size.
+3. Run `npm run reembed` for the estimate, then `npm run reembed -- --run`.
+4. Check retrieval quality, rerun the backfill for rows added meanwhile, then set `EMBEDDING_PROVIDER=cohere` with `COHERE_API_KEY`.
+
+Cohere trial keys allow 1,000 API calls a month, and each farmer query embedding is one call.
 
 ## Running
 
