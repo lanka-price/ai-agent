@@ -4,7 +4,8 @@ import { config } from "../config/index.js";
 import { runSource, type IngestContext, type SourceRunResult } from "./pipeline.js";
 import { SOURCES, findSource } from "./sources.js";
 import { SupabaseAgriRepository } from "../repositories/supabase_agri_repository.js";
-import { ingestDailyTextCap, remainingEmbeddingTexts, usedEmbeddingTexts } from "./quota.js";
+import { ingestDailyTextCap, pacificQuotaDay, remainingEmbeddingTexts, textsRecordedToday, usedEmbeddingTexts } from "./quota.js";
+import { warnForStaleSources } from "./health.js";
 
 const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => source.key).join("|")}|weekly|all> [options]
 
@@ -16,7 +17,9 @@ const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => sour
   --url URL            only the discovered document with this URL
   --no-ocr             never run Tesseract
   --no-images          do not upload images
-  --dry-run            parse and chunk only; nothing is embedded or written`;
+  --dry-run            parse and chunk only; nothing is embedded or written
+  --youtube-batch 3    search the batch 3 terms only (coconut, nurseries, cabbage, tomato)
+  --health             log stale or never-succeeded sources and exit`;
 
 interface CliArgs {
   sources: string[];
@@ -29,10 +32,12 @@ interface CliArgs {
   ocr: boolean;
   images: boolean;
   dryRun: boolean;
+  youtubeBatch?: number;
+  health: boolean;
 }
 
 function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { sources: [], all: false, refresh: false, ocr: true, images: true, dryRun: false };
+  const args: CliArgs = { sources: [], all: false, refresh: false, ocr: true, images: true, dryRun: false, health: false };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     const value = () => {
@@ -51,10 +56,17 @@ function parseArgs(argv: string[]): CliArgs {
     else if (flag === "--no-ocr") args.ocr = false;
     else if (flag === "--no-images") args.images = false;
     else if (flag === "--dry-run") args.dryRun = true;
+    else if (flag === "--health") args.health = true;
+    else if (flag === "--youtube-batch") args.youtubeBatch = Number(value());
     else if (flag === "--help" || flag === "-h") throw new Error("help");
     else throw new Error(`Unknown option ${flag}`);
   }
+  if (args.health) return args;
   if (!args.sources.length) throw new Error("--source is required");
+  if (args.youtubeBatch !== undefined && args.youtubeBatch !== 3) throw new Error("--youtube-batch must be 3");
+  if (args.youtubeBatch !== undefined && args.sources.some((source) => source !== "youtube")) {
+    throw new Error("--youtube-batch requires --source youtube");
+  }
   if (args.since && !/^\d{4}-\d{2}-\d{2}$/.test(args.since)) throw new Error("--since must be YYYY-MM-DD");
   if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1)) throw new Error("--limit must be a positive integer");
   if (args.maxEmbeddingTexts !== undefined && (!Number.isInteger(args.maxEmbeddingTexts) || args.maxEmbeddingTexts < 0 || args.sources.some((source) => source !== "youtube"))) {
@@ -108,7 +120,7 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
     }
     const ctx: IngestContext = {
       crawler, since, limit: args.limit, refresh: args.refresh || args.all, ocr: args.ocr, images: args.images,
-      dryRun: args.dryRun, onlyUrl: args.url, embeddingTextLimit, log,
+      dryRun: args.dryRun, onlyUrl: args.url, embeddingTextLimit, youtubeBatch: args.youtubeBatch, log,
     };
     try {
       const result = await runSource(source, ctx, repository, embedder);
@@ -120,7 +132,17 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log(`${key}: discovery failed: ${message}`);
-      results.push({ source: key, discovered: 0, processed: 0, skipped: 0, failed: 1, totals: { chunks: 0, inserted: 0, unchanged: 0, deleted: 0, images: 0 }, errors: [message] });
+      const failed = { source: key, discovered: 0, processed: 0, skipped: 0, failed: 1, totals: { chunks: 0, inserted: 0, unchanged: 0, deleted: 0, images: 0 }, errors: [message] };
+      results.push(failed);
+      if (!args.dryRun) {
+        const prior = await repository.getState(key);
+        const today = pacificQuotaDay();
+        await repository.saveState({
+          source: key,
+          lastRunAt: new Date().toISOString(),
+          lastStats: { ...failed, quotaDate: today, embeddingTextsToday: prior ? textsRecordedToday(prior, today) : 0 },
+        });
+      }
     }
   }
   return results;
@@ -134,6 +156,12 @@ async function main(): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     console.error(message === "help" ? USAGE : `${message}\n\n${USAGE}`);
     process.exit(message === "help" ? 0 : 2);
+  }
+  if (args.health) {
+    const states = await new SupabaseAgriRepository().getStates();
+    warnForStaleSources(states, (details, message) => console.warn(JSON.stringify({ message, ...details })));
+    console.log(`health: checked ${states.length} sources`);
+    return;
   }
   const results = await runIngestion(args);
   for (const result of results) {

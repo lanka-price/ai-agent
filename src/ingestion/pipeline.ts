@@ -21,6 +21,8 @@ export interface IngestContext {
   dryRun: boolean;
   onlyUrl?: string;
   embeddingTextLimit?: number;
+  /** YouTube search batch. 3 searches coconut, nurseries, cabbage and tomato only. */
+  youtubeBatch?: number;
   log: (message: string) => void;
 }
 
@@ -37,6 +39,8 @@ export interface SourceDocument {
   maxOcrPages?: number;
   /** Long reports: only the first pages (summary, findings) are indexed. */
   maxPages?: number;
+  /** When false, scanned pages stay unread and the document is left pending OCR. */
+  ocr?: boolean;
   /** Slow servers: download with Range resumes instead of one request. */
   resumable?: boolean;
   /** Custom loaders return a parsed document (YouTube) or warning events (disaster bulletins). */
@@ -68,6 +72,8 @@ export interface SourceRunResult {
   stopped?: string;
   /** Embedding requests and texts this source used, for tracking the provider's daily quota. */
   embedding?: EmbeddingUsage;
+  /** Image-only documents left for OCR on a machine with more memory. */
+  pendingOcr?: string[];
 }
 
 const emptyStats = (): WriteStats => ({ chunks: 0, inserted: 0, unchanged: 0, deleted: 0, images: 0 });
@@ -88,7 +94,7 @@ async function loadDocument(item: SourceDocument, ctx: IngestContext, workDir: s
   const isPdf = item.format === "pdf" || fetched.contentType.includes("pdf") || fetched.body.subarray(0, 5).toString("latin1") === "%PDF-";
   if (isPdf) {
     return parsePdf(fetched.body, item.url, {
-      workDir, title: item.title, language: item.language, ocr: ctx.ocr, images: ctx.images, maxOcrPages: item.maxOcrPages, maxPages: item.maxPages,
+      workDir, title: item.title, language: item.language, ocr: ctx.ocr && item.ocr !== false, images: ctx.images, maxOcrPages: item.maxOcrPages, maxPages: item.maxPages,
     });
   }
   const html = parseHtml(fetched.body.toString("utf8"), fetched.finalUrl);
@@ -128,7 +134,7 @@ export async function runSource(
       return fetched.body;
     },
   });
-  const result: SourceRunResult = { source: source.key, discovered: 0, processed: 0, skipped: 0, failed: 0, totals: emptyStats(), errors: [] };
+  const result: SourceRunResult = { source: source.key, discovered: 0, processed: 0, skipped: 0, failed: 0, totals: emptyStats(), errors: [], pendingOcr: [] };
   if (embeddingTextLimit === 0) result.stopped = "EMBEDDING_DAILY_QUOTA_GUARD";
   let documents = result.stopped ? [] : await source.discover(ctx);
   if (ctx.onlyUrl) documents = documents.filter((item) => item.url === ctx.onlyUrl);
@@ -168,6 +174,11 @@ export async function runSource(
           crop: item.crop !== undefined ? item.crop : detectCrop(item.title, loaded.title, decodeURIComponent(item.url)),
         });
       if (!Array.isArray(loaded) && loaded.warnings.length) ctx.log(`  warnings: ${loaded.warnings.join("; ")}`);
+      const pendingOcr = stats.skipped === "NO_TEXT" && !Array.isArray(loaded) && loaded.warnings.some((warning) => warning.startsWith("OCR_SKIPPED"));
+      if (pendingOcr) {
+        result.pendingOcr!.push(item.url);
+        ctx.log(`  pending_ocr ${item.url}`);
+      }
       ctx.log(`  chunks ${stats.chunks}, inserted ${stats.inserted}, unchanged ${stats.unchanged}, deleted ${stats.deleted}, images ${stats.images}${stats.relinked ? `, relinked ${stats.relinked}` : ""}${stats.skipped ? `, ${stats.skipped}` : ""}`);
       add(result.totals, stats);
       result.processed += 1;

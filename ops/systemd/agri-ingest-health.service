@@ -1,0 +1,11 @@
+[Unit]
+Description=LankaPrice agri ingestion stale-source check
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+EnvironmentFile=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice/.env
+ExecStart=/usr/bin/node dist/ingestion/cli.js --health
+StandardOutput=append:/home/ubuntu/logs/agri-ingest-health.log
+StandardError=append:/home/ubuntu/logs/agri-ingest-health.log

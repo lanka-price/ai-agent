@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily agri ingestion health check (04:30 UTC)
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+Persistent=true
+Unit=agri-ingest-health.service
+
+[Install]
+WantedBy=timers.target

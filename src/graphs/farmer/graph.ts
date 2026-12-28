@@ -113,6 +113,15 @@ function carriedRecords(research: ResearchCase | undefined): ToolExecutionRecord
       const parsed = JSON.parse(finding.content) as Pick<ToolEnvelope, "status" | "data" | "warnings" | "nextActions" | "evidenceRefs" | "meta">;
       // A warning status belongs to the question that asked for it.
       if (parsed.data && typeof parsed.data === "object") delete (parsed.data as { warningStatus?: unknown }).warningStatus;
+      // A later question about current weather must not treat an earlier reading as fresh.
+      if (finding.tool === "get_weather_data" && parsed.data && typeof parsed.data === "object") {
+        const weather = parsed.data as { observedAt?: unknown; freshness?: unknown };
+        weather.freshness = {
+          restoredFromEarlierTurn: true,
+          observedAt: typeof weather.observedAt === "string" ? weather.observedAt : null,
+          note: "This weather reading was fetched earlier in this case. It is not a current observation. Call get_weather_data again before answering a question about current weather.",
+        };
+      }
       return [{
         id: `${CARRIED_ID}${index}`, name: finding.tool, args: finding.args,
         envelope: {

@@ -1,0 +1,14 @@
+[Unit]
+Description=LankaPrice agri ingestion - HARTI corpus retry
+# Retries the HARTI research source daily so a renewed certificate is picked up
+# without waiting for the weekly timer. Does not touch the price backfill.
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+EnvironmentFile=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice/.env
+ExecStartPre=/bin/sh -c 'test -n "$AGRI_INGEST_EMBEDDING_API_KEY"'
+ExecStart=/usr/bin/node --max-old-space-size=384 dist/ingestion/cli.js --source harti
+StandardOutput=append:/home/ubuntu/logs/agri-ingest-harti.log
+StandardError=append:/home/ubuntu/logs/agri-ingest-harti.log
