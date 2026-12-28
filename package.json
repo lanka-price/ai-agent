@@ -17,6 +17,7 @@
     "ingest:once": "tsx scripts/ingest-once.ts",
     "ingest": "tsx src/ingestion/cli.ts",
     "ingest:prod": "node dist/ingestion/cli.js",
+    "reembed": "tsx scripts/reembed-corpus.ts",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate",
     "prisma:migrate": "node -e \"throw new Error('Production migrations are disabled. Use a reviewed additive SQL migration.')\""

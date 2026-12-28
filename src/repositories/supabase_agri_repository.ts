@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { config } from "../config/index.js";
 import { ApplicationError } from "../domain/errors.js";
 import { getSupabaseServerClient } from "../infrastructure/database/supabase/client.js";
+import { AGRI_EMBEDDING_DIMENSIONS, getAgriEmbedder, type Embedder } from "../ingestion/embedder.js";
 import type { AgriChunkMetadata } from "../ingestion/types.js";
 
 export interface AgriMatch {
@@ -52,11 +53,34 @@ function failed(operation: string, error: { message: string; code?: string } | n
 
 const PAGE = 1000;
 
+export interface PendingEmbeddingRow {
+  id: number;
+  content: string;
+  docTitle?: string;
+  docType?: string;
+}
+
 export class SupabaseAgriRepository {
-  constructor(private readonly clientFactory: () => SupabaseClient = getSupabaseServerClient) {}
+  /** After migration 73 the Gemini vectors live in embedding_gemini. */
+  private geminiColumn: "embedding" | "embedding_gemini" = "embedding";
+
+  constructor(
+    private readonly clientFactory: () => SupabaseClient = getSupabaseServerClient,
+    private readonly embedderFactory: () => Embedder = getAgriEmbedder,
+  ) {}
 
   private get client(): SupabaseClient {
     return this.clientFactory();
+  }
+
+  /** Query-side embedding from the configured provider (Cohere search_query when EMBEDDING_PROVIDER=cohere). */
+  public async embedQuery(query: string): Promise<number[]> {
+    const embedder = this.embedderFactory();
+    const vector = await embedder.embedQuery(query);
+    if (vector.length !== embedder.dimensions) {
+      throw new Error(`EMBEDDING_DIMENSION_MISMATCH: ${embedder.provider} returned ${vector.length} dimensions; expected ${embedder.dimensions}.`);
+    }
+    return vector;
   }
 
   public async matchDocuments(embedding: number[], queryText: string, matchCount = 8, filter: AgriMatchFilter = {}): Promise<AgriMatch[]> {
@@ -100,18 +124,61 @@ export class SupabaseAgriRepository {
   public async insertRows(rows: NewAgriRow[], batchSize = 100): Promise<number> {
     let inserted = 0;
     for (let offset = 0; offset < rows.length; offset += batchSize) {
-      const batch = rows.slice(offset, offset + batchSize).map((row) => ({
-        content: row.content,
-        metadata: row.metadata,
-        embedding: JSON.stringify(row.embedding),
-      }));
-      const { data, error } = await this.client.from("agri_documents")
-        .upsert(batch, { onConflict: "content_hash,source_url", ignoreDuplicates: true })
+      const slice = rows.slice(offset, offset + batchSize);
+      const gemini = slice.every((row) => row.embedding.length === AGRI_EMBEDDING_DIMENSIONS);
+      const write = (column: "embedding" | "embedding_gemini") => this.client.from("agri_documents")
+        .upsert(slice.map((row) => ({
+          content: row.content,
+          metadata: row.metadata,
+          [column]: JSON.stringify(row.embedding),
+        })), { onConflict: "content_hash,source_url", ignoreDuplicates: true })
         .select("id");
+      let { data, error } = await write(gemini ? this.geminiColumn : "embedding");
+      if (error && gemini && this.geminiColumn === "embedding" && /expected 1024 dimensions/i.test(error.message)) {
+        this.geminiColumn = "embedding_gemini";
+        ({ data, error } = await write(this.geminiColumn));
+      }
       if (error) failed("AGRI_WRITE_FAILED", error);
       inserted += data?.length ?? 0;
     }
     return inserted;
+  }
+
+  /** Fails unless migration 73 has added the 1024-d embedding column. */
+  public async assertCohereSchema(): Promise<void> {
+    const { error } = await this.client.from("agri_documents").select("embedding_gemini").limit(1);
+    if (error) throw new Error("COHERE_SCHEMA_MISSING: apply docs/sql/73_embedding_cohere.sql first.");
+  }
+
+  public async countRows(pendingOnly = false): Promise<number> {
+    let query = this.client.from("agri_documents").select("id", { count: "exact", head: true });
+    if (pendingOnly) query = query.is("embedding", null);
+    const { count, error } = await query;
+    if (error) failed("AGRI_READ_FAILED", error);
+    return count ?? 0;
+  }
+
+  /** Rows after `afterId` that still have no Cohere vector, in id order. */
+  public async pendingEmbeddingRows(afterId: number, limit: number): Promise<PendingEmbeddingRow[]> {
+    const { data, error } = await this.client.from("agri_documents")
+      .select("id,content,doc_title:metadata->>doc_title,doc_type:metadata->>doc_type")
+      .is("embedding", null).gt("id", afterId).order("id").limit(limit);
+    if (error) failed("AGRI_READ_FAILED", error);
+    return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
+      id: Number(row.id),
+      content: String(row.content),
+      docTitle: row.doc_title ? String(row.doc_title) : undefined,
+      docType: row.doc_type ? String(row.doc_type) : undefined,
+    }));
+  }
+
+  /** Fills empty Cohere vectors in one statement; rows already filled are left alone. */
+  public async setEmbeddings(items: Array<{ id: number; embedding: number[] }>): Promise<number> {
+    const { data, error } = await this.client.rpc("set_agri_embeddings", {
+      items: items.map((item) => ({ id: item.id, embedding: JSON.stringify(item.embedding) })),
+    });
+    if (error) failed("AGRI_UPDATE_FAILED", error);
+    return Number(data ?? 0);
   }
 
   /** Rewrites one row's metadata; content and embedding are untouched. */

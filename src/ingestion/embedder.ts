@@ -1,8 +1,16 @@
 import { GoogleGenAI } from "@google/genai";
 import { config } from "../config/index.js";
 
-/** agri_documents.embedding is vector(768); every provider must return exactly this. */
+/** Gemini vectors are 768-d (agri_documents.embedding before migration 73, embedding_gemini after). */
 export const AGRI_EMBEDDING_DIMENSIONS = 768;
+/** Cohere embed-multilingual-v3.0 vectors are 1024-d (agri_documents.embedding after migration 73). */
+export const COHERE_EMBEDDING_DIMENSIONS = 1024;
+export const COHERE_EMBEDDING_MODEL = "embed-multilingual-v3.0";
+export const COHERE_EMBED_URL = "https://api.cohere.com/v2/embed";
+/** Cohere accepts at most 96 texts per embed request. */
+export const COHERE_MAX_BATCH = 96;
+/** Cohere embed allows 2,000 inputs a minute; leave headroom for live queries on the same key. */
+const COHERE_INPUTS_PER_MINUTE = 1_500;
 
 /** Free-tier Gemini quotas count every embedded text and every request attempt, so both are tracked. */
 export interface EmbeddingUsage {
@@ -137,18 +145,54 @@ export class GeminiEmbedder implements Embedder {
   }
 }
 
-/** Cohere multilingual v3 returns 1024 dimensions, so it needs a re-created column before it can be used. */
+export type CohereInputType = "search_document" | "search_query";
+
+export interface CohereOptions {
+  batchSize?: number;
+  inputsPerMinute?: number;
+  fetch?: typeof fetch;
+  wait?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/** Retry-After is either seconds or an HTTP date. */
+export function retryAfterMs(value: string | null | undefined, now = Date.now()): number | undefined {
+  if (!value?.trim()) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, Math.ceil(seconds * 1000));
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+}
+
+const COHERE_DOCUMENT_ATTEMPTS = 6;
+// A farmer is waiting on a query embedding, so it gives up quickly and search falls back.
+const COHERE_QUERY_ATTEMPTS = 2;
+const COHERE_MAX_WAIT_MS = 65_000;
+
 export class CohereEmbedder implements Embedder {
   public readonly provider = "cohere";
-  public readonly dimensions = AGRI_EMBEDDING_DIMENSIONS;
+  public readonly dimensions = COHERE_EMBEDDING_DIMENSIONS;
   public readonly usage: EmbeddingUsage = { requests: 0, texts: 0, tokens: 0 };
+  private readonly batchSize: number;
+  private readonly budget: TokenBudget;
+  private readonly fetcher: typeof fetch;
+  private readonly wait: (ms: number) => Promise<void>;
+  private readonly now: () => number;
 
-  constructor(private readonly apiKey: string, public readonly model = "embed-multilingual-v3.0", private readonly batchSize = 96) {}
+  constructor(private readonly apiKey: string, public readonly model = COHERE_EMBEDDING_MODEL, options: CohereOptions = {}) {
+    this.batchSize = Math.min(Math.max(1, Math.floor(options.batchSize ?? COHERE_MAX_BATCH)), COHERE_MAX_BATCH);
+    this.fetcher = options.fetch ?? ((input, init) => fetch(input, init));
+    this.wait = options.wait ?? sleep;
+    this.now = options.now ?? Date.now;
+    this.budget = new TokenBudget(options.inputsPerMinute ?? COHERE_INPUTS_PER_MINUTE, this.now, this.wait);
+  }
 
   public async embedDocuments(texts: string[]): Promise<number[][]> {
     const out: number[][] = [];
     for (let offset = 0; offset < texts.length; offset += this.batchSize) {
-      out.push(...await this.embed(texts.slice(offset, offset + this.batchSize), "search_document"));
+      const batch = texts.slice(offset, offset + this.batchSize);
+      await this.budget.take(batch.length);
+      out.push(...await this.embed(batch, "search_document"));
     }
     return out;
   }
@@ -157,31 +201,65 @@ export class CohereEmbedder implements Embedder {
     return (await this.embed([text], "search_query"))[0];
   }
 
-  private async embed(texts: string[], inputType: string): Promise<number[][]> {
+  private async embed(texts: string[], inputType: CohereInputType): Promise<number[][]> {
     if (!texts.length) return [];
-    const body = await withRetry(async () => {
+    const query = inputType === "search_query";
+    const attempts = query ? COHERE_QUERY_ATTEMPTS : COHERE_DOCUMENT_ATTEMPTS;
+    const payload = JSON.stringify({ model: this.model, texts, input_type: inputType, embedding_types: ["float"], truncate: "END" });
+    for (let attempt = 0; ; attempt++) {
       this.usage.requests += 1;
-      const response = await fetch("https://api.cohere.com/v2/embed", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: this.model, texts, input_type: inputType, embedding_types: ["float"] }),
-      });
-      if (!response.ok) throw new Error(`Cohere embed ${response.status}: ${(await response.text()).slice(0, 200)}`);
-      return await response.json() as { embeddings?: { float?: number[][] } };
-    });
-    const vectors = checked(body.embeddings?.float ?? [], texts.length, this.dimensions, this.provider);
-    this.usage.texts += texts.length;
-    this.usage.tokens += texts.reduce((sum, text) => sum + estimateTokens(text), 0);
-    return vectors;
+      let response: Response | undefined;
+      let failure: string;
+      try {
+        response = await this.fetcher(COHERE_EMBED_URL, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+          body: payload,
+          signal: AbortSignal.timeout(query ? 10_000 : 60_000),
+        });
+        failure = `HTTP_${response.status}`;
+      } catch (error) {
+        failure = error instanceof Error ? error.name : "NETWORK_ERROR";
+      }
+
+      if (response?.ok) {
+        const body = await response.json() as { embeddings?: { float?: number[][] }; meta?: { billed_units?: { input_tokens?: number } } };
+        const vectors = checked(body.embeddings?.float ?? [], texts.length, this.dimensions, this.provider);
+        this.usage.texts += texts.length;
+        this.usage.tokens += body.meta?.billed_units?.input_tokens ?? texts.reduce((sum, text) => sum + estimateTokens(text), 0);
+        return vectors;
+      }
+
+      const status = response?.status;
+      if (status === 429) {
+        const detail = await response!.text().catch(() => "");
+        // Trial keys have a monthly call cap; retrying cannot clear it.
+        if (/month/i.test(detail)) throw new Error("EMBEDDING_DAILY_QUOTA: Cohere monthly call limit exhausted.");
+      } else if (response) {
+        await response.body?.cancel().catch(() => undefined);
+      }
+      const retryable = status === undefined || status === 429 || status === 408 || status >= 500;
+      if (!retryable || attempt >= attempts - 1) {
+        if (status === 429) throw new Error(`EMBEDDING_RATE_LIMITED: Cohere embed ${failure} after ${attempts} attempts.`);
+        throw new Error(`EMBEDDING_FAILED: Cohere embed ${failure}.`);
+      }
+      const backoff = query ? 500 : 2_000 * 2 ** attempt;
+      const hinted = retryAfterMs(response?.headers.get("retry-after"), this.now());
+      const delay = hinted ?? backoff;
+      if (query && delay > 2_000) throw new Error(`EMBEDDING_RATE_LIMITED: Cohere embed ${failure}.`);
+      await this.wait(Math.min(delay, COHERE_MAX_WAIT_MS));
+    }
   }
 }
 
 export function createEmbedder(options: { provider?: string; apiKey?: string; model?: string } = {}): Embedder {
   const provider = options.provider ?? config.embeddingProvider;
   if (provider === "cohere") {
-    const key = options.apiKey ?? config.embeddingApiKey;
-    if (!key) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: EMBEDDING_API_KEY is required for Cohere.");
-    return new CohereEmbedder(key, options.model ?? config.agriEmbeddingModel);
+    // Callers pass their Gemini keys; Cohere only ever uses its own key and model.
+    const key = config.cohereApiKey?.trim();
+    if (!key) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: COHERE_API_KEY is required for Cohere.");
+    const configured = config.agriEmbeddingModel?.startsWith("embed-") ? config.agriEmbeddingModel : undefined;
+    return new CohereEmbedder(key, options.model ?? configured ?? COHERE_EMBEDDING_MODEL);
   }
   if (provider === "google" || provider === "gemini") {
     const key = options.apiKey ?? config.embeddingApiKey ?? config.geminiApiKey;
@@ -191,9 +269,44 @@ export function createEmbedder(options: { provider?: string; apiKey?: string; mo
   throw new Error(`EMBEDDING_PROVIDER_UNAVAILABLE: ${provider} has no agri corpus adapter; use gemini or cohere.`);
 }
 
+/** Briefly reuses query embeddings for the same text; embeddings carry no per-user state. */
+export class CachedQueryEmbedder implements Embedder {
+  private readonly entries = new Map<string, { at: number; vector: Promise<number[]> }>();
+
+  constructor(private readonly inner: Embedder, private readonly ttlMs = 5 * 60_000, private readonly maxEntries = 200, private readonly now: () => number = Date.now) {}
+
+  public get provider(): string { return this.inner.provider; }
+  public get model(): string { return this.inner.model; }
+  public get dimensions(): number { return this.inner.dimensions; }
+  public get usage(): EmbeddingUsage | undefined { return this.inner.usage; }
+
+  public embedDocuments(texts: string[]): Promise<number[][]> {
+    return this.inner.embedDocuments(texts);
+  }
+
+  public async embedQuery(text: string): Promise<number[]> {
+    const key = text.trim();
+    const hit = this.entries.get(key);
+    if (hit && this.now() - hit.at < this.ttlMs) return [...await hit.vector];
+    this.entries.delete(key);
+    const vector = this.inner.embedQuery(text);
+    this.entries.set(key, { at: this.now(), vector });
+    while (this.entries.size > this.maxEntries) this.entries.delete(this.entries.keys().next().value!);
+    try {
+      return [...await vector];
+    } catch (error) {
+      if (this.entries.get(key)?.vector === vector) this.entries.delete(key);
+      throw error;
+    }
+  }
+}
+
 let singleton: Embedder | undefined;
 /** Query embeddings for search_rag. A separate key keeps a long ingestion run from using up live queries. */
 export function getAgriEmbedder(): Embedder {
-  singleton ??= createEmbedder({ apiKey: config.agriQueryEmbeddingApiKey });
+  if (!singleton) {
+    const embedder = createEmbedder({ apiKey: config.agriQueryEmbeddingApiKey });
+    singleton = embedder.provider === "cohere" ? new CachedQueryEmbedder(embedder) : embedder;
+  }
   return singleton;
 }

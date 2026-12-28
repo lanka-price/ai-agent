@@ -1,6 +1,5 @@
 import { detectCrop } from "../../ingestion/crops.js";
 import { pestTopics } from "../../ingestion/pest-topics.js";
-import { getAgriEmbedder } from "../../ingestion/embedder.js";
 import { logger } from "../../observability/logger.js";
 import { agriRepository, type AgriMatch, type AgriMatchFilter } from "../../repositories/supabase_agri_repository.js";
 import type { EvidenceExcerpt, JudgedRelevance, RetrievalNeed } from "./relevance.js";
@@ -48,7 +47,7 @@ const CONDITIONS = /\b(?:flood|landslide|rain(?:fall)?|weather|warning|alert|cyc
 const PRICE = /\b(?:price|prices|cost|rate|rs\.?|rupees?|market rate)\b|මිල|ගණන්|විකුණ|விலை/iu;
 
 const defaultDeps: AgriSearchDeps = {
-  embedQuery: (query) => getAgriEmbedder().embedQuery(query),
+  embedQuery: (query) => agriRepository.embedQuery(query),
   match: (embedding, query, count, filter) => agriRepository.matchDocuments(embedding, query, count, filter),
 };
 
