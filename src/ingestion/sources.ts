@@ -281,7 +281,10 @@ const YOUTUBE_TERMS = [
   "කුඹුරු වගා", "පළිබෝධ පාලනය", "කාබනික වගා", "මිරිස් වගා",
   "පොල් වගා", "කෙසෙල් වගා", "වී වගා", "DOA Sri Lanka", "කෘෂිකර්ම උපදේශන",
 ];
+/** Batch 3. කෝමාරිකා is the term requested for cabbage; ගෝවා is the crop name used in the guides. */
+export const YOUTUBE_BATCH3_TERMS = ["පොල්", "පැළ මධ්‍යස්ථාන", "කෝමාරිකා", "ගෝවා", "තක්කාලි"];
 const YOUTUBE_RUN_CAP = 50;
+const YOUTUBE_BATCH3_CAP = 30;
 
 const youtube: SourceDefinition = {
   key: "youtube",
@@ -293,9 +296,11 @@ const youtube: SourceDefinition = {
     // Transcription spends ingestion quota, so it must never fall back to the live query key.
     const transcribeKey = config.agriIngestEmbeddingApiKey?.trim();
     if (!transcribeKey) throw new Error("AGRI_INGEST_EMBEDDING_API_KEY is required to transcribe public videos");
-    const videos = await searchYoutube(config.youtubeApiKey, YOUTUBE_TERMS, {
-      perTerm: 10, publishedAfter: ctx.since, channelId: DOA_KRUSHI_TV_CHANNEL_ID,
+    const batch3 = ctx.youtubeBatch === 3;
+    const videos = await searchYoutube(config.youtubeApiKey, batch3 ? YOUTUBE_BATCH3_TERMS : YOUTUBE_TERMS, {
+      perTerm: 10, publishedAfter: ctx.since, channelId: batch3 ? undefined : DOA_KRUSHI_TV_CHANNEL_ID,
     });
+    if (batch3) ctx.log(`youtube: batch 3 terms ${YOUTUBE_BATCH3_TERMS.join(", ")}`);
     const usable = videos.filter((video) => {
       const reason = youtubeSkipReason(video);
       if (reason) ctx.log(`youtube: skipped ${video.id} — ${reason}`);
@@ -303,7 +308,7 @@ const youtube: SourceDefinition = {
     });
     const selected = preferOfficialChannels(usable)
       .filter((video) => !ctx.onlyUrl || video.url === ctx.onlyUrl)
-      .slice(0, Math.min(ctx.limit ?? YOUTUBE_RUN_CAP, YOUTUBE_RUN_CAP));
+      .slice(0, Math.min(ctx.limit ?? (batch3 ? YOUTUBE_BATCH3_CAP : YOUTUBE_RUN_CAP), batch3 ? YOUTUBE_BATCH3_CAP : YOUTUBE_RUN_CAP));
     ctx.log(`youtube: found ${videos.length}, rejected ${videos.length - usable.length}, eligible ${usable.length}, selected ${selected.length}`);
     return selected.map((video): SourceDocument => ({
       url: video.url,

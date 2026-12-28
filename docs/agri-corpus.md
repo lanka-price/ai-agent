@@ -51,7 +51,7 @@ videos, `video_url`, `video_duration_seconds`, `channel`, `thumbnail_url`. Disas
 | `hayleys` | Hayleys Agriculture farmer guides and crop-solution pages | `product_guide`. |
 | `cic` | CIC Holdings crop protection, nutrition and seed pages | `product_guide`. |
 | `fao` | FAO Sri Lanka publications on OpenKnowledge | Item pages are HTML. `citation_pdf_url` points at `/bitstreams/<uuid>/download`, which now returns that HTML shell. The loader rewrites it to `/server/api/core/bitstreams/<uuid>/content`, which robots.txt allows and which returns the PDF. First 16 pages. |
-| `youtube` | Sinhala videos for කුඹුරු වගා, පළිබෝධ පාලනය, කාබනික වගා, මිරිස් වගා | Needs `YOUTUBE_API_KEY`. Captioned videos of 1–20 minutes only. |
+| `youtube` | Sinhala videos for කුඹුරු වගා, පළිබෝධ පාලනය, කාබනික වගා, මිරිස් වගා | Needs `YOUTUBE_API_KEY`. Captioned videos of 1–20 minutes only. `--youtube-batch 3` searches පොල්, පැළ මධ්‍යස්ථාන, කෝමාරිකා, ගෝවා and තක්කාලි, keeps the title filter and crop tag, and selects at most 30. |
 
 `weekly` = every source except `disaster`; `all` = every source.
 

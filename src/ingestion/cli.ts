@@ -16,7 +16,8 @@ const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => sour
   --url URL            only the discovered document with this URL
   --no-ocr             never run Tesseract
   --no-images          do not upload images
-  --dry-run            parse and chunk only; nothing is embedded or written`;
+  --dry-run            parse and chunk only; nothing is embedded or written
+  --youtube-batch 3    search the batch 3 terms only (coconut, nurseries, cabbage, tomato)`;
 
 interface CliArgs {
   sources: string[];
@@ -29,6 +30,7 @@ interface CliArgs {
   ocr: boolean;
   images: boolean;
   dryRun: boolean;
+  youtubeBatch?: number;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -51,12 +53,17 @@ function parseArgs(argv: string[]): CliArgs {
     else if (flag === "--no-ocr") args.ocr = false;
     else if (flag === "--no-images") args.images = false;
     else if (flag === "--dry-run") args.dryRun = true;
+    else if (flag === "--youtube-batch") args.youtubeBatch = Number(value());
     else if (flag === "--help" || flag === "-h") throw new Error("help");
     else throw new Error(`Unknown option ${flag}`);
   }
   if (!args.sources.length) throw new Error("--source is required");
   if (args.since && !/^\d{4}-\d{2}-\d{2}$/.test(args.since)) throw new Error("--since must be YYYY-MM-DD");
   if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1)) throw new Error("--limit must be a positive integer");
+  if (args.youtubeBatch !== undefined && args.youtubeBatch !== 3) throw new Error("--youtube-batch must be 3");
+  if (args.youtubeBatch !== undefined && args.sources.some((source) => source !== "youtube")) {
+    throw new Error("--youtube-batch requires --source youtube");
+  }
   if (args.maxEmbeddingTexts !== undefined && (!Number.isInteger(args.maxEmbeddingTexts) || args.maxEmbeddingTexts < 0 || args.sources.some((source) => source !== "youtube"))) {
     throw new Error("--max-embedding-texts requires a nonnegative integer and --source youtube");
   }
@@ -108,7 +115,7 @@ export async function runIngestion(args: CliArgs, log: (message: string) => void
     }
     const ctx: IngestContext = {
       crawler, since, limit: args.limit, refresh: args.refresh || args.all, ocr: args.ocr, images: args.images,
-      dryRun: args.dryRun, onlyUrl: args.url, embeddingTextLimit, log,
+      dryRun: args.dryRun, onlyUrl: args.url, embeddingTextLimit, youtubeBatch: args.youtubeBatch, log,
     };
     try {
       const result = await runSource(source, ctx, repository, embedder);
