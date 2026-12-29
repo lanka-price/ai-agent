@@ -8,7 +8,8 @@ import { runTool } from "./parsers/ocr.js";
 import { parseDmcListing, parseLandslideReport, parseSituationReport, parseWaterLevelReport, parseWeatherBulletin, slTime } from "./parsers/disaster.js";
 import type { EventChunk } from "./types.js";
 import { config } from "../config/index.js";
-import { DOA_KRUSHI_TV_CHANNEL_ID, preferOfficialChannels, searchYoutube, transcribeYoutube, youtubeSkipReason } from "./parsers/youtube.js";
+import { CULTIVATION_TITLE, DOA_KRUSHI_TV_CHANNEL_ID, OFFICIAL_YOUTUBE_CHANNELS, preferOfficialChannels, searchYoutube, transcribeYoutube, youtubeSkipReason } from "./parsers/youtube.js";
+import { discoverCic, discoverInstituteGuides, discoverLankem, nieTeacherGuides } from "./institutes.js";
 import type { IngestContext, SourceDefinition, SourceDocument } from "./pipeline.js";
 import type { AgriLanguage, ParsedAgriDocument } from "./types.js";
 
@@ -279,10 +280,10 @@ const harti: SourceDefinition = {
 
 const YOUTUBE_TERMS = [
   "කුඹුරු වගා", "පළිබෝධ පාලනය", "කාබනික වගා", "මිරිස් වගා",
-  "පොල් වගා", "කෙසෙල් වගා", "වී වගා", "DOA Sri Lanka", "කෘෂිකර්ම උපදේශන",
+  "පොල් වගාව", "කෙසෙල් වගා", "වී වගා", "DOA Sri Lanka", "කෘෂිකර්ම උපදේශන",
 ];
-/** Batch 3. කෝමාරිකා is the term requested for cabbage; ගෝවා is the crop name used in the guides. */
-export const YOUTUBE_BATCH3_TERMS = ["පොල්", "පැළ මධ්‍යස්ථාන", "කෝමාරිකා", "ගෝවා", "තක්කාලි"];
+/** Batch 3 cultivation searches. Bare පොල් returns recipes; කෝමාරිකා is aloe, not cabbage. */
+export const YOUTUBE_BATCH3_TERMS = ["ගෝවා වගාව", "පොල් වගාව", "තේ වගාව", "කුඹුරු වගාව", "කුරුඳු වගාව"];
 const YOUTUBE_RUN_CAP = 50;
 const YOUTUBE_BATCH3_CAP = 30;
 
@@ -298,11 +299,14 @@ const youtube: SourceDefinition = {
     if (!transcribeKey) throw new Error("AGRI_INGEST_EMBEDDING_API_KEY is required to transcribe public videos");
     const batch3 = ctx.youtubeBatch === 3;
     const videos = await searchYoutube(config.youtubeApiKey, batch3 ? YOUTUBE_BATCH3_TERMS : YOUTUBE_TERMS, {
-      perTerm: batch3 ? 20 : 10, publishedAfter: ctx.since, channelId: batch3 ? undefined : DOA_KRUSHI_TV_CHANNEL_ID,
+      perTerm: batch3 ? 8 : 10,
+      publishedAfter: ctx.since,
+      channelId: batch3 ? undefined : DOA_KRUSHI_TV_CHANNEL_ID,
+      channelIds: batch3 ? OFFICIAL_YOUTUBE_CHANNELS : undefined,
     });
-    if (batch3) ctx.log(`youtube: batch 3 terms ${YOUTUBE_BATCH3_TERMS.join(", ")}`);
+    if (batch3) ctx.log(`youtube: batch 3 terms ${YOUTUBE_BATCH3_TERMS.join(", ")}; channels ${OFFICIAL_YOUTUBE_CHANNELS.join(", ")}`);
     const usable = videos.filter((video) => {
-      const reason = youtubeSkipReason(video);
+      const reason = youtubeSkipReason(video) ?? (batch3 && !CULTIVATION_TITLE.test(video.title) ? "no cultivation topic in title" : undefined);
       if (reason) ctx.log(`youtube: skipped ${video.id} — ${reason}`);
       return !reason;
     });
@@ -512,22 +516,33 @@ const hayleys: SourceDefinition = {
   },
 };
 
-const CIC = "https://www.cic.lk";
-const CIC_PAGES = ["crop-solution", "crop-guard", "plant-protection", "plant-nutrition", "agri-speciality-inputs", "seeds-and-planting", "advisory-services"];
-
 const cic: SourceDefinition = {
   key: "cic",
   label: "CIC Holdings agribusiness (crop protection, nutrition, seeds)",
   cadence: "weekly",
+  discover: discoverCic,
+};
+
+const instituteGuides: SourceDefinition = {
+  key: "institute-guides",
+  label: "Crop research institute advisory circulars and extension pages",
+  cadence: "weekly",
+  discover: discoverInstituteGuides,
+};
+
+const lankem: SourceDefinition = {
+  key: "lankem",
+  label: "Lankem Agro crop protection, seeds and home garden",
+  cadence: "weekly",
+  discover: discoverLankem,
+};
+
+const nie: SourceDefinition = {
+  key: "nie",
+  label: "NIE Grade 12/13 Agricultural Science teachers' guides",
+  cadence: "weekly",
   async discover() {
-    return CIC_PAGES.map((slug): SourceDocument => ({
-      url: `${CIC}/${slug}/`,
-      format: "html",
-      docType: "product_guide",
-      sourceName: "CIC Holdings",
-      crop: null,
-      language: "en",
-    }));
+    return nieTeacherGuides();
   },
 };
 
@@ -588,7 +603,7 @@ const fao: SourceDefinition = {
   },
 };
 
-export const SOURCES: SourceDefinition[] = [slgap, doa, disaster, harti, textbooks, safe, hayleys, cic, fao, youtube];
+export const SOURCES: SourceDefinition[] = [slgap, doa, disaster, harti, textbooks, nie, safe, hayleys, cic, lankem, instituteGuides, fao, youtube];
 
 export function findSource(key: string): SourceDefinition | undefined {
   return SOURCES.find((source) => source.key === key);

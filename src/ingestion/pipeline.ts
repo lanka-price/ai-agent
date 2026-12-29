@@ -21,7 +21,7 @@ export interface IngestContext {
   dryRun: boolean;
   onlyUrl?: string;
   embeddingTextLimit?: number;
-  /** YouTube search batch. 3 searches coconut, nurseries, cabbage and tomato only. */
+  /** YouTube search batch. 3 searches the corrected cultivation terms and official channels. */
   youtubeBatch?: number;
   log: (message: string) => void;
 }

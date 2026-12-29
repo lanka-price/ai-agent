@@ -18,7 +18,7 @@ const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => sour
   --no-ocr             never run Tesseract
   --no-images          do not upload images
   --dry-run            parse and chunk only; nothing is embedded or written
-  --youtube-batch 3    search the batch 3 terms only (coconut, nurseries, cabbage, tomato)
+  --youtube-batch 3    search the batch 3 cultivation terms and official channels
   --health             log stale or never-succeeded sources and exit`;
 
 interface CliArgs {

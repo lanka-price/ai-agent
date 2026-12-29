@@ -222,11 +222,18 @@ export class PoliteCrawler {
             received += part.byteLength;
             if (received > maxBytes) throw new Error(`SOURCE_SIZE_EXCEEDED: over ${maxBytes} bytes at ${url.toString()}`);
             parts.push(Buffer.from(part));
+            // Hosts that ignore Range may send the whole file and leave the stream open.
+            if (total && received >= total) {
+              await response.body.cancel();
+              return { ...last, status: 200, body: Buffer.concat(parts) };
+            }
           }
         }
-        if (response.status === 200 || !total || received >= total) return { ...last, body: Buffer.concat(parts) };
+        // Some hosts ignore Range and keep the HTTP/2 stream open after the last byte.
+        if (response.status === 200 || !total || received >= total) return { ...last, status: 200, body: Buffer.concat(parts) };
       } catch (error) {
         if (error instanceof Error && error.message.startsWith("SOURCE_SIZE_EXCEEDED")) throw error;
+        if (last && total && received >= total && parts.length) return { ...last, status: 200, body: Buffer.concat(parts) };
         failures += 1;
       } finally {
         clearTimeout(idle);

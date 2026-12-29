@@ -158,6 +158,11 @@ it("skips a short upload, vlog or missing caption without transcribing it", asyn
   expect(youtubeSkipReason({ ...video, title: "Life in My Korean Village" })).toBe("no agriculture topic in title");
   expect(youtubeSkipReason({ ...video, title: "තක්කාලි වගාව" })).toBeUndefined();
   expect(youtubeSkipReason({ ...video, title: "ගෝවා පැළ තවාන" })).toBeUndefined();
+  expect(youtubeSkipReason({ ...video, title: "කෙසෙල් වගාවේ පැල පාලනය" })).toBeUndefined();
+  expect(youtubeSkipReason({ ...video, title: "ගොවා වගාවේ දිලීර රෝග" })).toBeUndefined();
+  expect(youtubeSkipReason({ ...video, title: "පොල් මැල්ලුම හදමු" })).toBe("cooking title");
+  expect(youtubeSkipReason({ ...video, title: "කෝමාරිකා වගාව" })).toBe("not cultivation guidance");
+  expect(youtubeSkipReason({ ...video, title: "අක්කර 2 ඉඩම් කඩම් පොල් වගාව" })).toBe("not cultivation guidance");
   expect(youtubeSkipReason({ ...video, title: "악귀를 쫓는 불교의 기도문" })).toBe("no agriculture topic in title");
   expect(youtubeSkipReason({ ...video, hasCaptions: false })).toBe("no captions");
   expect(youtubeSkipReason({ ...video, thumbnailUrl: undefined })).toBe("incomplete metadata");
