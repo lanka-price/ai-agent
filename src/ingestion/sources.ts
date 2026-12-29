@@ -412,7 +412,8 @@ const YOUTUBE_BATCH4_CROPS = ["sweet_potato", "beetroot", "snake_gourd", "soybea
 const BATCH4_TITLE = /වගා|ගොවි|කෘෂි|පැළ|පැල|තවාන|පළිබෝධ|පොහොර|වවමු|වවන|වවන්න|\b(?:cultivat\w*|grow\w*|plant\w*|nursery|pest|fertili[sz]\w*|harvest\w*)\b/i;
 const YOUTUBE_RUN_CAP = 50;
 const YOUTUBE_BATCH3_CAP = 30;
-const YOUTUBE_BATCH4_CAP = 25;
+/** Extra candidates, because some captioned videos still return no usable transcript. */
+const YOUTUBE_BATCH4_CAP = 40;
 
 /** Keep each gap crop represented before filling the remaining slots. */
 function takeBatch4<T extends { title: string; description: string }>(videos: T[], cap: number): T[] {
