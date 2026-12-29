@@ -53,6 +53,7 @@ const TEXT_LIMIT = 480;
 const WANTS_FRESH = /\b(?:today|tonight|tomorrow|now|right now|current(?:ly)?|latest|this week|at the moment)\b|අද|හෙට|දැන්|මේ\s?දින|මේ\s?සතියේ|இன்று|நாளை|தற்போது|இப்போது/iu;
 const CONDITIONS = /\b(?:flood|landslide|rain(?:fall)?|weather|warning|alert|cyclone|storm|drought|water level|spill|tsunami)\b|ගංවතුර|නායයෑම|වැසි|කාලගුණ|අනතුරු|නියඟ|සුළි|ජල මට්ටම|வெள்ள|மண்சரிவு|மழை|வானிலை|எச்சரிக்கை|வறட்சி/iu;
 const PRICE = /\b(?:price|prices|cost|rate|rs\.?|rupees?|market rate)\b|මිල|ගණන්|විකුණ|விலை/iu;
+const WANTS_VIDEO = /වීඩියෝ|video|காணொளி|youtube/iu;
 
 const defaultDeps: AgriSearchDeps = {
   embedQuery: (query) => agriRepository.embedQuery(query),
@@ -123,8 +124,16 @@ export async function searchAgriCorpus(
   logger.info({ provider, minScore, topScore: Number(topScore.toFixed(3)), kept: hits.length, candidates }, "Agri corpus score cutoff applied");
   if (!hits.length) return { kind: "fallback", reason: "LOW_SCORE", topScore };
 
-  if (crop) hits = hits.filter((hit) => !hit.metadata.crop || hit.metadata.crop === crop).slice(0, 8);
+  if (crop) hits = hits.filter((hit) => !hit.metadata.crop || hit.metadata.crop === crop);
   if (need?.district) hits = hits.filter((hit) => !hit.metadata.district || sameDistrict(hit.metadata.district, need.district!));
+  // Guide queries rank crop videos below the first eight hits. A video question still needs that card.
+  const videoPool = hits;
+  if (crop) hits = hits.slice(0, 8);
+  if (WANTS_VIDEO.test(asked) && !hits.some((hit) => hit.metadata.video_url)) {
+    const video = videoPool.find((hit) => hit.metadata.video_url && (!crop || hit.metadata.crop === crop))
+      ?? videoPool.find((hit) => hit.metadata.video_url);
+    if (video) hits = hits.length < 8 ? [...hits, video] : [...hits.slice(0, 7), video];
+  }
   if (!hits.length) return { kind: "fallback", reason: "NO_MATCH_FOR_CROP", topScore };
 
   if (wantsConditions) {
@@ -144,10 +153,14 @@ export async function searchAgriCorpus(
       })), need);
       if (judged?.length) {
         for (const item of judged) relevance.set(item.id, item.relevant ? item.relevanceType : "irrelevant");
+        const retrieved = hits;
         hits = hits.filter((hit) => {
           const type = relevance.get(`agri:${hit.id}`);
           return type === undefined || (type !== "irrelevant" && type !== "background");
         });
+        // A video the judge set aside is still a verified card for this crop. Keep one so presentation can show it.
+        const video = retrieved.find((hit) => hit.metadata.video_url);
+        if (video && !hits.some((hit) => hit.id === video.id)) hits = [...hits, video];
         if (!hits.length) return { kind: "fallback", reason: "JUDGED_IRRELEVANT", topScore };
       }
     } catch {
@@ -161,7 +174,16 @@ export async function searchAgriCorpus(
     !askedTopics.length || (meta.image_topics?.[index] ?? "").split(",").some((topic) => askedTopics.includes(topic));
   let imageBudget = MAX_IMAGES;
   let videoUsed = false;
-  const blocks = hits.slice(0, MAX_BLOCKS).map((hit): AgriBlock => {
+  // Untagged guides can outrank a crop video. Keep that video inside the returned blocks.
+  const shown = hits.slice(0, MAX_BLOCKS);
+  if (!shown.some((hit) => hit.metadata.video_url)) {
+    const video = hits.find((hit) => hit.metadata.video_url);
+    if (video) {
+      if (shown.length < MAX_BLOCKS) shown.push(video);
+      else shown[shown.length - 1] = video;
+    }
+  }
+  const blocks = shown.map((hit): AgriBlock => {
     const meta = hit.metadata;
     const pictures = [...(meta.image_urls ?? []).filter((_, index) => shows(meta, index)), ...(meta.thumbnail_url ? [meta.thumbnail_url] : [])]
       .filter((url) => /^https:\/\//i.test(url)).slice(0, imageBudget);

@@ -182,6 +182,42 @@ describe("searchAgriCorpus", () => {
     const outcome = await realSearch("කෙසෙල් පළිබෝධ", need("banana"), judge, deps([hit(1, 0.6, {})]));
     expect(outcome).toMatchObject({ kind: "fallback", reason: "JUDGED_IRRELEVANT" });
   });
+
+  it("keeps a retrieved video when untagged guides fill the first blocks", async () => {
+    const outcome = await realSearch("මිරිස් වගාව", need("chilli"), undefined, deps([
+      hit(1, 0.7, { crop: null, doc_title: "Vegetable Cultivation Solutions" }),
+      hit(2, 0.68, { crop: null, doc_title: "Agricultural technology information sheets" }),
+      hit(3, 0.66, { crop: null, doc_title: "DOA techno guide" }),
+      hit(4, 0.64, { crop: "chilli", doc_type: "video_transcript", doc_title: "මිරිස් වගාව", video_url: "https://www.youtube.com/watch?v=chilli", thumbnail_url: "https://i.ytimg.com/vi/chilli/hqdefault.jpg" }),
+    ]));
+    expect(outcome.kind).toBe("hit");
+    if (outcome.kind !== "hit") return;
+    expect(outcome.blocks.some((block) => block.video_url === "https://www.youtube.com/watch?v=chilli" && block.thumbnail_url)).toBe(true);
+  });
+
+  it("keeps a crop video ranked below the guide hits when the farmer asked for a video", async () => {
+    const guides = Array.from({ length: 10 }, (_, i) => hit(i + 1, 0.7 - i * 0.01, { crop: null, doc_title: "DOA guide" }));
+    const video = hit(40, 0.55, { crop: "chilli", doc_type: "video_transcript", doc_title: "මිරිස් වගාව", video_url: "https://www.youtube.com/watch?v=chilli", thumbnail_url: "https://i.ytimg.com/vi/chilli/hqdefault.jpg" });
+    const asked = { ...need("chilli"), originalMessage: "මිරිස් වගාව ගැන සිංහල වීඩියෝවක් තියෙනවද?", query: "මිරිස් වගාව රෝපණය පාලනය" };
+    const outcome = await realSearch("මිරිස් වගාව රෝපණය පාලනය", asked, undefined, deps([...guides, video]));
+    expect(outcome.kind).toBe("hit");
+    if (outcome.kind !== "hit") return;
+    expect(outcome.blocks.some((block) => block.video_url === "https://www.youtube.com/watch?v=chilli" && block.thumbnail_url)).toBe(true);
+  });
+
+  it("keeps a video the relevance judge called background", async () => {
+    const judge = vi.fn().mockResolvedValue([
+      { id: "agri:1", relevant: true, relevanceType: "direct", matchedEntities: [], matchedNeeds: [] },
+      { id: "agri:2", relevant: false, relevanceType: "background", matchedEntities: [], matchedNeeds: [] },
+    ]);
+    const outcome = await realSearch("මිරිස් වගාව", need("chilli"), judge, deps([
+      hit(1, 0.7, { crop: "chilli", doc_title: "මිරිස් වගාව" }),
+      hit(2, 0.66, { crop: "chilli", doc_type: "video_transcript", doc_title: "මිරිස් වගාව", video_url: "https://www.youtube.com/watch?v=chilli", thumbnail_url: "https://i.ytimg.com/vi/chilli/hqdefault.jpg" }),
+    ]));
+    expect(outcome.kind).toBe("hit");
+    if (outcome.kind !== "hit") return;
+    expect(outcome.blocks.some((block) => block.video_url === "https://www.youtube.com/watch?v=chilli")).toBe(true);
+  });
 });
 
 const ctx = (message: string, crop?: string): ToolContext => ({

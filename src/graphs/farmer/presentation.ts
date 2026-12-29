@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { detectCrop } from "../../ingestion/crops.js";
+import { pestTopics } from "../../ingestion/pest-topics.js";
 import type { ToolExecutionRecord } from "./types.js";
 import { reportFromRecords, type ReportBlock } from "./report.js";
 
@@ -223,8 +225,47 @@ function sourceFor(url: string): string {
   }
 }
 
+const CROP_RESEARCH_TASKS = new Set(["cultivation_recommendation", "crop_problem", "learning", "research", "general_followup"]);
+
+/** Price-card relevance from interpret(). Media cards ignore it: verified evidence decides. */
+export interface MediaIntent {
+  task?: string;
+  cardRelevant?: boolean;
+}
+
+function answerMentionsChunk(answer: CheckedAnswer, block: Record<string, unknown>): boolean {
+  const said = answerText(answer);
+  const chunk = `${typeof block.title === "string" ? block.title : ""} ${typeof block.text === "string" ? block.text : ""} ${typeof block.crop === "string" ? block.crop : ""}`;
+  const answerCrop = detectCrop(said);
+  const chunkCrop = detectCrop(typeof block.crop === "string" ? block.crop : undefined, chunk);
+  if (answerCrop && chunkCrop && answerCrop === chunkCrop) return true;
+  const asked = pestTopics(said);
+  return asked.length > 0 && pestTopics(chunk).some((topic) => asked.includes(topic));
+}
+
+function referencedImages(answer: CheckedAnswer, records: ToolExecutionRecord[]): Array<{ type: "image"; url: string; caption: string; source: string }> {
+  const images: Array<{ type: "image"; url: string; caption: string; source: string }> = [];
+  for (const record of records) {
+    if (record.envelope.status !== "OK") continue;
+    const data = record.envelope.data;
+    const blocks = data && typeof data === "object" && Array.isArray((data as { blocks?: unknown }).blocks)
+      ? (data as { blocks: unknown[] }).blocks : [];
+    for (const item of blocks) {
+      if (!item || typeof item !== "object") continue;
+      const block = item as Record<string, unknown>;
+      if (!answerMentionsChunk(answer, block) || !Array.isArray(block.image_urls)) continue;
+      for (const url of block.image_urls) {
+        if (typeof url === "string" && /^https:\/\//i.test(url)) {
+          images.push({ type: "image", url, caption: "", source: typeof block.source === "string" ? block.source : sourceFor(url) });
+        }
+      }
+    }
+  }
+  return images;
+}
+
 /** Blocks the phone renders below the text: tiles, pictures, notes and source cards. */
-export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRecord[], limitations: string[]): ReportBlock[] {
+export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRecord[], limitations: string[], media?: MediaIntent): ReportBlock[] {
   const guideCards: ReportBlock[] = [];
   for (const record of records) {
     if (record.name !== "read_crop_guide" || record.envelope.status !== "OK") continue;
@@ -242,14 +283,19 @@ export function presentedReport(answer: CheckedAnswer, records: ToolExecutionRec
   }
   // The guide carries its own cards; every other tool's blocks come from the shared report builder.
   const others = reportFromRecords(records.filter((record) => record.name !== "read_crop_guide"), []);
+  const cropResearch = !media?.task || CROP_RESEARCH_TASKS.has(media.task);
   const images = [
     ...answer.images.map((image) => ({ type: "image" as const, url: image.url, caption: image.caption, source: sourceFor(image.url) })),
     ...others.filter((block) => block.type === "image"),
+    ...(cropResearch ? referencedImages(answer, records) : []),
   ].filter((image, index, all) => all.findIndex((other) => other.url === image.url) === index).slice(0, 3);
   // search_rag has already applied the crop, score and relevance checks. A verified
   // source card can still be rendered when the model omits it from its response.
-  const retrievedVideos = videoMetadataIn(records.filter((record) => record.name === "search_rag" &&
-    record.envelope.status === "OK").map((record) => record.envelope.data));
+  // cardRelevant is about the open price card, so a crop or research turn still shows retrieved videos.
+  const retrievedVideos = cropResearch || media?.cardRelevant !== false
+    ? videoMetadataIn(records.filter((record) => record.name === "search_rag" &&
+      record.envelope.status === "OK").map((record) => record.envelope.data))
+    : new Map<string, { title: string; thumbnail_url?: string; duration?: number }>();
   const videoByUrl = new Map((answer.videos ?? []).map((video) => [video.url, video]));
   for (const [url, video] of retrievedVideos) {
     if (!videoByUrl.has(url)) videoByUrl.set(url, { url, ...video });

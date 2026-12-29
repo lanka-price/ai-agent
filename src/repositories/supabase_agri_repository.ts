@@ -85,12 +85,17 @@ export class SupabaseAgriRepository {
 
   public async matchDocuments(embedding: number[], queryText: string, matchCount = 8, filter: AgriMatchFilter = {}): Promise<AgriMatch[]> {
     const cleanFilter = Object.fromEntries(Object.entries(filter).filter(([, value]) => typeof value === "string" && value.trim()));
-    const { data, error } = await this.client.rpc("match_documents", {
+    const args = {
       query_embedding: JSON.stringify(embedding),
       query_text: queryText,
       match_count: matchCount,
       filter: cleanFilter,
-    });
+    };
+    let { data, error } = await this.client.rpc("match_documents", args);
+    // The API role cancels a slow match at 8s. A second try often finishes once the corpus is warm.
+    if (error && /57014|statement timeout/i.test(`${error.code ?? ""} ${error.message}`)) {
+      ({ data, error } = await this.client.rpc("match_documents", args));
+    }
     if (error) failed("AGRI_MATCH_FAILED", error);
     return ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
       id: Number(row.id),

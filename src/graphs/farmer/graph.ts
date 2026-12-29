@@ -754,7 +754,10 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           evidence: bag.evidence,
           sources: [],
           actions: [],
-          report: presentedReport(bag.presented, bag.executed, limitations),
+          report: presentedReport(bag.presented, bag.executed, limitations, input.understanding && {
+            task: input.understanding.task,
+            cardRelevant: input.understanding.cardRelevant,
+          }),
         });
       }
       if (!bag.terminal) {
