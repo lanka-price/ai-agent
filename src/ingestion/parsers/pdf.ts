@@ -387,14 +387,21 @@ export async function parsePdf(bytes: Uint8Array, url: string, options: PdfParse
   }
   const lastPage = Math.min(info.pages, options.maxPages ?? 400);
   const pages: PageText[] = [];
-  for (let first = 1; first <= lastPage; first += PAGE_BATCH) {
-    const last = Math.min(lastPage, first + PAGE_BATCH - 1);
-    const xml = await runTool("pdftohtml", ["-xml", "-i", "-stdout", "-q", "-f", String(first), "-l", String(last), pdfPath]);
-    pages.push(...runsFromXml(xml));
+  const warnings: string[] = [];
+  try {
+    for (let first = 1; first <= lastPage; first += PAGE_BATCH) {
+      const last = Math.min(lastPage, first + PAGE_BATCH - 1);
+      const xml = await runTool("pdftohtml", ["-xml", "-i", "-stdout", "-q", "-f", String(first), "-l", String(last), pdfPath]);
+      pages.push(...runsFromXml(xml));
+    }
+  } catch (error) {
+    // Copy-restricted scans, including the NSF IPM paper, refuse pdftohtml. OCR can still read the page images.
+    warnings.push(`PDFTOHTML_FAILED: ${error instanceof Error ? error.message.slice(0, 120) : "unknown"}`);
+    pages.length = 0;
+    for (let page = 1; page <= lastPage; page += 1) pages.push({ page, height: 1000, lines: [], runs: [], legacyFont: false });
   }
   dropRunningLines(pages);
 
-  const warnings: string[] = [];
   const pageQuality: NonNullable<ParsedAgriDocument["pageQuality"]> = {};
   const allText = pages.flatMap((page) => page.lines.map((line) => line.text)).join("\n");
   const language = options.language ?? detectLanguage(allText);
