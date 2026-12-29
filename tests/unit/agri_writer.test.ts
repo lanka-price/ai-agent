@@ -314,6 +314,26 @@ describe("daily embedding quota", () => {
     expect(repo.states).toHaveLength(1);
   });
 
+  it("skips institute-guides HTTP 404s so the run can record success", async () => {
+    const repo = new MemoryRepository();
+    const source: SourceDefinition = {
+      key: "institute-guides", label: "institutes", cadence: "weekly",
+      discover: async () => [
+        {
+          url: "https://dea.gov.lk/technicalbooks/Coffee.pdf", title: "Coffee", format: "custom" as const, docType: "guide" as const, sourceName: "DEA",
+          load: async () => { throw new Error("HTTP_404"); },
+        },
+        {
+          url: "https://example.org/1", title: "Doc 1", format: "custom" as const, docType: "guide" as const, sourceName: "Test",
+          load: async () => ({ ...guide(), url: "https://example.org/1", images: [] }),
+        },
+      ],
+    };
+    const result = await runSource(source, { crawler: new PoliteCrawler(), refresh: true, ocr: false, images: false, dryRun: false, log: () => undefined }, repo as unknown as SupabaseAgriRepository, fakeEmbedder());
+    expect(result).toMatchObject({ processed: 1, skipped: 1, failed: 0, errors: [] });
+    expect((repo.states[0] as { lastSuccessAt?: string }).lastSuccessAt).toBeTruthy();
+  });
+
   it("records the embedding requests and texts each source used, in the result and the saved state", async () => {
     const repo = new MemoryRepository();
     const base = fakeEmbedder();

@@ -183,8 +183,14 @@ export async function runSource(
       add(result.totals, stats);
       result.processed += 1;
     } catch (error) {
-      result.failed += 1;
       const message = `${item.url}: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`;
+      // DEA listings still point at removed PDFs. A missing file is a skip so the rest of the run can succeed.
+      if (source.key === "institute-guides" && error instanceof Error && error.message === "HTTP_404") {
+        result.skipped += 1;
+        ctx.log(`  skipped ${message}`);
+        continue;
+      }
+      result.failed += 1;
       result.errors.push(message);
       ctx.log(`  failed ${message}`);
       if (message.includes("EMBEDDING_DAILY_QUOTA_GUARD")) result.stopped = "EMBEDDING_DAILY_QUOTA_GUARD";
