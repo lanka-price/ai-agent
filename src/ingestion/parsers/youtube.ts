@@ -91,7 +91,7 @@ export async function searchYoutube(
   return videos;
 }
 
-const TRANSCRIBE_PROMPT = `Transcribe the speech in this Sri Lankan agriculture video in the language spoken (usually Sinhala, in Sinhala script).
+const TRANSCRIBE_PROMPT = `Transcribe the speech in this agriculture video in the language spoken.
 Write plain paragraphs of spoken words only. Do not translate, summarise, add headings or timestamps, or describe music.
 If the speech is unavailable or unintelligible, return only NO_USABLE_TRANSCRIPT.`;
 
