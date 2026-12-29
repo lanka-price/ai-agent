@@ -107,14 +107,14 @@ export class SupabaseAgriRepository {
     }));
   }
 
-  /** Tagged textbook and guide chunks used by the lessons listing. Untagged rows stay out. */
+  /** Crop- or topic-tagged textbook and guide chunks used by the lessons listing. */
   public async lessonRows(): Promise<Array<{ id: number; content: string; metadata: AgriChunkMetadata }>> {
     const rows: Array<{ id: number; content: string; metadata: AgriChunkMetadata }> = [];
     for (let from = 0; ; from += PAGE) {
       const { data, error } = await this.client.from("agri_documents")
         .select("id,content,metadata")
         .or("metadata->>doc_type.eq.textbook,metadata->>doc_type.eq.guide")
-        .not("metadata->>crop", "is", null)
+        .or("metadata->>crop.not.is.null,metadata->>topic.not.is.null")
         .order("id")
         .range(from, from + PAGE - 1);
       if (error) failed("AGRI_READ_FAILED", error);

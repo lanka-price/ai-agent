@@ -31,7 +31,7 @@ import { ModelProviderUnavailableError } from "../models/runtime-provider.js";
 import { analyzeCropPhoto, CropPhotoRequestSchema, PHOTO_QUESTION, photoObservation, RESEARCH_UNAVAILABLE_NOTE } from "../vision/crop-photo.js";
 import { publishAgentTasks } from "./agent-progress.js";
 import { toolGoal } from "../graphs/farmer/progress.js";
-import { lessonDetail, listLessons, loadLessonRows, type LessonLevel } from "./lessons.js";
+import { lessonDetail, lessonDetailV2, listLessons, listLessonsV2, loadLessonRows, type LessonLevel, type LessonTrack } from "./lessons.js";
 import type { AgriLanguage } from "../ingestion/types.js";
 
 /** Resolves which provider/model would be used right now, without constructing a real client
@@ -484,8 +484,42 @@ app.post("/api/ai/research", resolveOptionalUser, perFeatureRateLimit(publicRese
 // returned to its caller.
 const LESSON_LEVELS = new Set(["basic", "advanced"]);
 const LESSON_LANGUAGES = new Set(["si", "ta", "en"]);
+const LESSON_TRACKS = new Set(["crop", "topic"]);
 
 // Lessons are static corpus reads. The general per-IP limiter above is the same budget as other reads.
+app.get("/api/ai/lessons/v2", resolveOptionalUser, async (req: Request, res: Response) => {
+  try {
+    const crop = typeof req.query.crop === "string" ? req.query.crop : undefined;
+    const topic = typeof req.query.topic === "string" ? req.query.topic : undefined;
+    const track = typeof req.query.track === "string" ? req.query.track : undefined;
+    const level = typeof req.query.level === "string" ? req.query.level : undefined;
+    const language = typeof req.query.language === "string" ? req.query.language : undefined;
+    if (level && !LESSON_LEVELS.has(level)) return res.status(400).json({ error: "INVALID_LEVEL", requestId: res.locals.requestId });
+    if (language && !LESSON_LANGUAGES.has(language)) return res.status(400).json({ error: "INVALID_LANGUAGE", requestId: res.locals.requestId });
+    if (track && !LESSON_TRACKS.has(track)) return res.status(400).json({ error: "INVALID_TRACK", requestId: res.locals.requestId });
+    const rows = await loadLessonRows();
+    res.json(listLessonsV2(rows, {
+      crop,
+      topic,
+      track: track as LessonTrack | undefined,
+      level: level as LessonLevel | undefined,
+      language: language as AgriLanguage | undefined,
+    }));
+  } catch {
+    res.status(503).json({ error: "LESSONS_UNAVAILABLE", requestId: res.locals.requestId });
+  }
+});
+
+app.get("/api/ai/lessons/v2/:id", resolveOptionalUser, async (req: Request, res: Response) => {
+  try {
+    const detail = lessonDetailV2(await loadLessonRows(), String(req.params.id));
+    if (!detail) return res.status(404).json({ error: "LESSON_NOT_FOUND", requestId: res.locals.requestId });
+    res.json(detail);
+  } catch {
+    res.status(503).json({ error: "LESSONS_UNAVAILABLE", requestId: res.locals.requestId });
+  }
+});
+
 app.get("/api/ai/lessons", resolveOptionalUser, async (req: Request, res: Response) => {
   try {
     const crop = typeof req.query.crop === "string" ? req.query.crop : undefined;

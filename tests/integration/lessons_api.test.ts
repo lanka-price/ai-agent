@@ -80,6 +80,42 @@ describe("Lessons API", () => {
     expect(body.lessons.map((lesson: { id: string }) => lesson.id)).toEqual(["banana.basic.si"]);
   });
 
+  it("keeps the v1 lessons route on the crop contract", async () => {
+    const res = await fetch(`${baseUrl}/api/ai/lessons?crop=banana&language=si`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.lessons[0].id).toBe("banana.basic.si");
+    expect(body.lessons[0].track).toBeUndefined();
+  });
+
+  it("lists topic lessons on the v2 route", async () => {
+    vi.spyOn(agriRepository, "lessonRows").mockResolvedValue([
+      row(1, "Soil opening.", {
+        crop: null,
+        topic: "soil",
+        chapter: 3,
+        chapter_title: "පස",
+        doc_type: "textbook",
+        doc_title: "කෘෂි හා ආහාර තාක්ෂණය – Grade 10",
+        language: "si",
+        source_url: "https://edupub/g10.pdf",
+        page: 44,
+      }),
+    ]);
+    const res = await fetch(`${baseUrl}/api/ai/lessons/v2?track=topic&language=si`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.lessons).toEqual([expect.objectContaining({
+      id: "topic.soil.10.03.si",
+      track: "topic",
+      topic: "soil",
+      title: "පස",
+    })]);
+    const detail = await fetch(`${baseUrl}/api/ai/lessons/v2/topic.soil.10.03.si`);
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).chunks[0].content).toBe("Soil opening.");
+  });
+
   it("returns ordered lesson chunks", async () => {
     const res = await fetch(`${baseUrl}/api/ai/lessons/banana.basic.si`);
     expect(res.status).toBe(200);

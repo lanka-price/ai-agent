@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { chunkSections, type Chunk } from "./chunker.js";
+import { applyChapterTag, tagTextbookChunks, textbookGrade } from "./textbook-chapters.js";
 import type { Embedder } from "./embedder.js";
 import { usableImage } from "./images.js";
 import { pestTopics } from "./pest-topics.js";
@@ -164,6 +165,12 @@ export class SupabaseAgriWriter {
       return { chunks: chunks.length, inserted: 0, unchanged: chunks.length, deleted, images: images.length, relinked };
     }
     const language = doc.language ?? defaults.language ?? "en";
+    const chapterTags = defaults.doc_type === "textbook" && textbookGrade(doc.title)
+      ? new Map(tagTextbookChunks(chunks.map((chunk) => ({
+        content: chunk.content,
+        metadata: { doc_title: doc.title, language, doc_type: "textbook" as const, section: chunk.heading, chunk_index: chunk.index, crop: defaults.crop ?? null, source_url: doc.url },
+      }))).map((chunk) => [chunk.metadata.chunk_index, chunk.tag]))
+      : undefined;
     const rows: Array<Omit<NewAgriRow, "embedding">> = fresh.map((chunk) => {
       const chunkImages = imagesForChunk(chunk, images);
       const page = chunk.pages[0];
@@ -185,7 +192,8 @@ export class SupabaseAgriWriter {
       };
       if (metadata.section === undefined) delete metadata.section;
       if (metadata.page === undefined) delete metadata.page;
-      return { content: chunk.content, metadata };
+      const tagged = chapterTags ? applyChapterTag(metadata, chapterTags.get(chunk.index) ?? null) : metadata;
+      return { content: chunk.content, metadata: tagged };
     });
     if (this.options.dryRun) {
       this.log(`dry run ${doc.url}: ${rows.length} chunks`);

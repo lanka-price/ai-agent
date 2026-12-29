@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { lessonDetail, lessonLevel, listLessons, type LessonRow } from "../../src/api/lessons.js";
+import { describe, expect, it, vi } from "vitest";
+import { clearLessonCache, lessonDetail, lessonDetailV2, lessonLevel, listLessons, listLessonsV2, loadLessonRows, type LessonRow } from "../../src/api/lessons.js";
+import { agriRepository } from "../../src/repositories/supabase_agri_repository.js";
 import type { AgriChunkMetadata } from "../../src/ingestion/types.js";
 
 function row(id: number, content: string, metadata: Partial<AgriChunkMetadata>): LessonRow {
@@ -86,4 +87,58 @@ describe("lessons", () => {
     ]);
     expect(lessonDetail(rows, "missing.basic.si")).toBeNull();
   });
+
+  it("keeps the v1 listing unchanged when topic-tagged textbook chunks are present", () => {
+    const withTopics = [
+      ...rows,
+      row(10, "පස සෑදීමේ ක්‍රියාවලිය දිගු පාඨයකි.", {
+        crop: null,
+        topic: "soil",
+        chapter: 3,
+        chapter_title: "පස",
+        doc_type: "textbook",
+        doc_title: "කෘෂි හා ආහාර තාක්ෂණය – Grade 10",
+        language: "si",
+        source_url: "https://edupub/g10.pdf",
+        page: 44,
+        chunk_index: 10,
+      }),
+    ];
+    expect(listLessons(withTopics).lessons.map((lesson) => lesson.id)).toEqual(listLessons(rows).lessons.map((lesson) => lesson.id));
+  });
+
+  it("lists topic lessons by grade and chapter order", () => {
+    const topicRows: LessonRow[] = [
+      row(21, "Grade 11 later chapter.", { crop: null, topic: "food-tech", chapter: 5, chapter_title: "මානව පෝෂණය", doc_type: "textbook", doc_title: "කෘෂි හා ආහාර තාක්ෂණය – Grade 11", language: "si", source_url: "https://edupub/g11.pdf", page: 83, chunk_index: 2 }),
+      row(20, "Grade 10 soil first.", { crop: null, topic: "soil", chapter: 3, chapter_title: "පස", doc_type: "textbook", doc_title: "කෘෂි හා ආහාර තාක්ෂණය – Grade 10", language: "si", source_url: "https://edupub/g10.pdf", page: 45, chunk_index: 2 }),
+      row(19, "Grade 10 soil opening.", { crop: null, topic: "soil", chapter: 3, chapter_title: "පස", doc_type: "textbook", doc_title: "කෘෂි හා ආහාර තාක්ෂණය – Grade 10", language: "si", source_url: "https://edupub/g10.pdf", page: 44, chunk_index: 1 }),
+      row(22, "Grade 10 climate.", { crop: null, topic: "climate", chapter: 2, chapter_title: "දේශගුණය", doc_type: "textbook", doc_title: "කෘෂි හා ආහාර තාක්ෂණය – Grade 10", language: "si", source_url: "https://edupub/g10.pdf", page: 22, chunk_index: 1 }),
+    ];
+    const listed = listLessonsV2(topicRows, { track: "topic", language: "si" });
+    expect(listed.lessons.map((lesson) => lesson.id)).toEqual([
+      "topic.climate.10.02.si",
+      "topic.soil.10.03.si",
+      "topic.food-tech.11.05.si",
+    ]);
+    expect(listed.lessons[1]).toMatchObject({ track: "topic", topic: "soil", title: "පස", summary: "Grade 10 soil opening.", grade: 10, chapter: 3 });
+    expect(lessonDetailV2(topicRows, "topic.soil.10.03.si")?.chunks.map((chunk) => chunk.content)).toEqual([
+      "Grade 10 soil opening.",
+      "Grade 10 soil first.",
+    ]);
+  });
+
+  it("reloads lesson rows after the cache is cleared following a tag write", async () => {
+    clearLessonCache();
+    const spy = vi.spyOn(agriRepository, "lessonRows")
+      .mockResolvedValueOnce([row(1, "Before tag.", { crop: "paddy" })])
+      .mockResolvedValueOnce([row(1, "Before tag.", { crop: "paddy" }), row(2, "After tag.", { crop: null, topic: "soil", chapter: 3, chapter_title: "පස", doc_type: "textbook", doc_title: "Grade 10", language: "si" })]);
+    expect(await loadLessonRows()).toHaveLength(1);
+    expect(await loadLessonRows()).toHaveLength(1);
+    clearLessonCache();
+    expect(await loadLessonRows()).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+    clearLessonCache();
+  });
 });
+
