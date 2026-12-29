@@ -272,6 +272,15 @@ describe("SupabaseAgriRepository", () => {
     expect(hits).toEqual([{ id: 7, content: "Banana weevil control", metadata: { crop: "banana", image_urls: ["https://x/1.png"] }, similarity: 0.8, lexicalRank: 0.2, score: 0.62 }]);
   });
 
+  it("retries match_documents once after a statement timeout", async () => {
+    const { client, rpc } = mockClient();
+    rpc.mockResolvedValueOnce({ data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } });
+    const repo = new SupabaseAgriRepository(() => client);
+    const hits = await repo.matchDocuments([0.1, 0.2], "මිරිස් වගාව", 8, {});
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(hits).toHaveLength(1);
+  });
+
   it("inserts in batches of 100 and ignores rows that already exist", async () => {
     const { client, upserts } = mockClient();
     const repo = new SupabaseAgriRepository(() => client);

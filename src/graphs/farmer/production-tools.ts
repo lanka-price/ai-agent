@@ -564,7 +564,8 @@ export const productionTools: FarmerTools = {
             evidenceRefs: kept.map((hit) => hit.id),
             meta: { tool: name, latencyMs: 0, ...(corpusMiss ? { corpusMiss } : {}) },
           };
-          rememberArchive(cacheKey, envelope);
+          // A timed-out corpus search has no video metadata. Do not pin that fallback for the next call.
+          if (corpusMiss !== "UNAVAILABLE") rememberArchive(cacheKey, envelope);
           return envelope;
         }
         case "discover_sources": {

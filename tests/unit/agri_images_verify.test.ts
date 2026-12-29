@@ -264,4 +264,33 @@ describe("images from tool results survive the sentence checks", () => {
     const images = presentedReport(answer, [corpusRecord([aphidBlock])], []).filter((block) => block.type === "image");
     expect(images.map((block) => "url" in block && block.url)).toEqual([IMAGE(11), IMAGE(12)]);
   });
+
+  it("still renders a retrieved video when interpret set cardRelevant false", () => {
+    const chilliVideo = "https://www.youtube.com/watch?v=chilli";
+    const thumbnail = "https://i.ytimg.com/vi/chilli/hqdefault.jpg";
+    const record = corpusRecord([{
+      id: "agri:2230", title: "How to Grow Chilli in Pot", source: "YouTube", url: chilliVideo,
+      text: "මිරිස් වගාව ගැන සිංහල වීඩියෝව.", relevanceType: "direct",
+      video_url: chilliVideo, video_title: "මිරිස් වගාව", thumbnail_url: thumbnail,
+      image_urls: ["https://cdn/agri-images/chilli/1.png"],
+    }]);
+    const answer: CheckedAnswer = {
+      summary: ["මිරිස් වගාව ගැන සිංහල වීඩියෝවක් තියෙනවා."],
+      sections: [], metrics: [], images: [], videos: [], limitations: [],
+    };
+    const report = presentedReport(answer, [record], [], { task: "learning", cardRelevant: false });
+    expect(report).toContainEqual(expect.objectContaining({
+      type: "video", url: chilliVideo, title: "මිරිස් වගාව", thumbnail_url: thumbnail,
+    }));
+    expect(report).toContainEqual(expect.objectContaining({ type: "image", url: "https://cdn/agri-images/chilli/1.png" }));
+  });
+
+  it("leaves videos empty when search results have no video chunks", () => {
+    const answer: CheckedAnswer = {
+      summary: ["මිරිස් වගාව ගැන සිංහල වීඩියෝවක් තියෙනවද?"],
+      sections: [], metrics: [], images: [], videos: [], limitations: [],
+    };
+    const report = presentedReport(answer, [corpusRecord([aphidBlock])], [], { task: "learning", cardRelevant: false });
+    expect(report.filter((block) => block.type === "video")).toEqual([]);
+  });
 });
