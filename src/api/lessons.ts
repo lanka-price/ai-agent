@@ -2,6 +2,7 @@ import { detectCrop } from "../ingestion/crops.js";
 import { LESSON_TOPICS, textbookGrade, type LessonTopic } from "../ingestion/textbook-chapters.js";
 import type { AgriChunkMetadata, AgriDocType, AgriLanguage } from "../ingestion/types.js";
 import { agriRepository } from "../repositories/supabase_agri_repository.js";
+import { displayLessonChunks, displayLessonText, stripLeadingGlossary } from "./lesson-display.js";
 
 export type LessonLevel = "basic" | "advanced";
 
@@ -128,6 +129,15 @@ function grouped(rows: LessonRow[]): Map<string, LessonRow[]> {
   return groups;
 }
 
+function shownChunks(rows: LessonRow[]): Array<{ content: string; source_url: string }> {
+  return displayLessonChunks(rows.map((row) => ({ content: row.content, source_url: row.metadata.source_url })), rows[0]?.metadata.language);
+}
+
+function shownSummary(rows: LessonRow[], clipText: (text: string) => string): string {
+  const first = shownChunks(rows)[0]?.content ?? stripLeadingGlossary(displayLessonText(rows[0]?.content ?? "", rows[0]?.metadata.language));
+  return clipText(first);
+}
+
 function summaryOf(id: string, rows: LessonRow[]): LessonSummary {
   const first = rows[0];
   const [crop, level] = id.split(".") as [string, LessonLevel, AgriLanguage];
@@ -135,7 +145,7 @@ function summaryOf(id: string, rows: LessonRow[]): LessonSummary {
     id,
     crop,
     title: first.metadata.doc_title || crop,
-    summary: clip(first.content),
+    summary: shownSummary(rows, clip),
     source_count: new Set(rows.map((row) => row.metadata.source_url).filter(Boolean)).size,
     level,
   };
@@ -183,7 +193,7 @@ export function lessonDetail(rows: LessonRow[], id: string): LessonDetail | null
     title: first.metadata.doc_title || crop,
     level,
     language,
-    chunks: list.map((row) => ({ content: row.content, source_url: row.metadata.source_url })),
+    chunks: shownChunks(list),
   };
 }
 
@@ -232,7 +242,7 @@ function topicSummary(id: string, rows: LessonRow[]): LessonV2Summary {
     grade: key.grade,
     chapter: key.chapter,
     title: first.metadata.chapter_title || key.topic,
-    summary: clipSummary(first.content),
+    summary: shownSummary(rows, clipSummary),
     source_count: new Set(rows.map((row) => row.metadata.source_url).filter(Boolean)).size,
     level: key.level,
   };
@@ -302,7 +312,7 @@ export function lessonDetailV2(rows: LessonRow[], id: string): LessonV2Detail | 
     title: first.metadata.chapter_title || key.topic,
     level: key.level,
     language: key.language,
-    chunks: list.map((row) => ({ content: row.content, source_url: row.metadata.source_url })),
+    chunks: shownChunks(list),
   };
 }
 
