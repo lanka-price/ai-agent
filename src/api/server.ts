@@ -31,6 +31,8 @@ import { ModelProviderUnavailableError } from "../models/runtime-provider.js";
 import { analyzeCropPhoto, CropPhotoRequestSchema, PHOTO_QUESTION, photoObservation, RESEARCH_UNAVAILABLE_NOTE } from "../vision/crop-photo.js";
 import { publishAgentTasks } from "./agent-progress.js";
 import { toolGoal } from "../graphs/farmer/progress.js";
+import { lessonDetail, listLessons, loadLessonRows, type LessonLevel } from "./lessons.js";
+import type { AgriLanguage } from "../ingestion/types.js";
 
 /** Resolves which provider/model would be used right now, without constructing a real client
  *  (no network call, no secret exposure) — for /health and operator visibility (item 13). */
@@ -480,6 +482,38 @@ app.post("/api/ai/research", resolveOptionalUser, perFeatureRateLimit(publicRese
 // in-memory query sessionCache) have no equivalent secret today and remain unauthenticated reads —
 // acceptable for Phase 1 since that cache holds no more than what the original query already
 // returned to its caller.
+const LESSON_LEVELS = new Set(["basic", "advanced"]);
+const LESSON_LANGUAGES = new Set(["si", "ta", "en"]);
+
+// Lessons are static corpus reads. The general per-IP limiter above is the same budget as other reads.
+app.get("/api/ai/lessons", resolveOptionalUser, async (req: Request, res: Response) => {
+  try {
+    const crop = typeof req.query.crop === "string" ? req.query.crop : undefined;
+    const level = typeof req.query.level === "string" ? req.query.level : undefined;
+    const language = typeof req.query.language === "string" ? req.query.language : undefined;
+    if (level && !LESSON_LEVELS.has(level)) return res.status(400).json({ error: "INVALID_LEVEL", requestId: res.locals.requestId });
+    if (language && !LESSON_LANGUAGES.has(language)) return res.status(400).json({ error: "INVALID_LANGUAGE", requestId: res.locals.requestId });
+    const rows = await loadLessonRows();
+    res.json(listLessons(rows, {
+      crop,
+      level: level as LessonLevel | undefined,
+      language: language as AgriLanguage | undefined,
+    }));
+  } catch {
+    res.status(503).json({ error: "LESSONS_UNAVAILABLE", requestId: res.locals.requestId });
+  }
+});
+
+app.get("/api/ai/lessons/:id", resolveOptionalUser, async (req: Request, res: Response) => {
+  try {
+    const detail = lessonDetail(await loadLessonRows(), String(req.params.id));
+    if (!detail) return res.status(404).json({ error: "LESSON_NOT_FOUND", requestId: res.locals.requestId });
+    res.json(detail);
+  } catch {
+    res.status(503).json({ error: "LESSONS_UNAVAILABLE", requestId: res.locals.requestId });
+  }
+});
+
 app.get("/api/ai/session/:sessionId", resolveOptionalUser, async (req: Request, res: Response) => {
   try {
     const { sessionId } = req.params;
