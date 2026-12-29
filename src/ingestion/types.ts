@@ -8,6 +8,10 @@ export interface AgriChunkMetadata {
   source_url: string;
   doc_title: string;
   crop: string | null;
+  /** Grade 10/11 general-chapter slug. Crop chapters use crop instead. */
+  topic?: string | null;
+  chapter?: number;
+  chapter_title?: string;
   district: string | null;
   language: AgriLanguage;
   published_date: string | null;

@@ -1,4 +1,5 @@
 import { detectCrop } from "../ingestion/crops.js";
+import { LESSON_TOPICS, textbookGrade, type LessonTopic } from "../ingestion/textbook-chapters.js";
 import type { AgriChunkMetadata, AgriDocType, AgriLanguage } from "../ingestion/types.js";
 import { agriRepository } from "../repositories/supabase_agri_repository.js";
 
@@ -34,9 +35,44 @@ export interface LessonQuery {
   language?: AgriLanguage;
 }
 
+export type LessonTrack = "crop" | "topic";
+
+export interface LessonV2Summary {
+  id: string;
+  track: LessonTrack;
+  title: string;
+  summary: string;
+  source_count: number;
+  level: LessonLevel;
+  crop?: string;
+  topic?: LessonTopic;
+  grade?: 10 | 11;
+  chapter?: number;
+}
+
+export interface LessonV2Detail {
+  id: string;
+  track: LessonTrack;
+  title: string;
+  level: LessonLevel;
+  language: AgriLanguage;
+  crop?: string;
+  topic?: LessonTopic;
+  grade?: 10 | 11;
+  chapter?: number;
+  chunks: Array<{ content: string; source_url: string }>;
+}
+
+export interface LessonV2Query extends LessonQuery {
+  track?: LessonTrack;
+  topic?: string;
+}
+
 const CACHE_MS = 15 * 60 * 1000;
 const LANGUAGES: AgriLanguage[] = ["si", "en", "ta"];
 const LESSON_ID = /^[a-z0-9_]+\.(basic|advanced)\.(si|ta|en)$/;
+const TOPIC_ID = /^topic\.[a-z0-9-]+\.(10|11)\.\d{2}\.(si|ta|en)$/;
+const TOPIC_SET = new Set<string>(LESSON_TOPICS);
 
 let cache: { at: number; rows: LessonRow[] } | undefined;
 
@@ -147,6 +183,125 @@ export function lessonDetail(rows: LessonRow[], id: string): LessonDetail | null
     title: first.metadata.doc_title || crop,
     level,
     language,
+    chunks: list.map((row) => ({ content: row.content, source_url: row.metadata.source_url })),
+  };
+}
+
+function clipSummary(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+function topicEligible(row: LessonRow): { topic: LessonTopic; grade: 10 | 11; chapter: number; language: AgriLanguage; level: LessonLevel } | null {
+  const topic = row.metadata.topic?.trim();
+  const chapter = row.metadata.chapter;
+  const language = row.metadata.language;
+  const grade = textbookGrade(row.metadata.doc_title ?? "");
+  if (!topic || !TOPIC_SET.has(topic) || !chapter || !grade) return null;
+  if (language !== "si" && language !== "ta" && language !== "en") return null;
+  const level = lessonLevel(row.metadata.doc_title ?? "", row.metadata.doc_type);
+  return level ? { topic: topic as LessonTopic, grade, chapter, language, level } : null;
+}
+
+function topicId(topic: string, grade: number, chapter: number, language: AgriLanguage): string {
+  return `topic.${topic}.${grade}.${String(chapter).padStart(2, "0")}.${language}`;
+}
+
+function topicGrouped(rows: LessonRow[]): Map<string, LessonRow[]> {
+  const groups = new Map<string, LessonRow[]>();
+  for (const row of rows) {
+    const key = topicEligible(row);
+    if (!key) continue;
+    const id = topicId(key.topic, key.grade, key.chapter, key.language);
+    const list = groups.get(id);
+    if (list) list.push(row);
+    else groups.set(id, [row]);
+  }
+  for (const [id, list] of groups) {
+    groups.set(id, [...list].sort((a, b) => (a.metadata.page ?? 0) - (b.metadata.page ?? 0) || (a.metadata.chunk_index ?? a.id) - (b.metadata.chunk_index ?? b.id) || a.id - b.id));
+  }
+  return groups;
+}
+
+function topicSummary(id: string, rows: LessonRow[]): LessonV2Summary {
+  const first = rows[0];
+  const key = topicEligible(first)!;
+  return {
+    id,
+    track: "topic",
+    topic: key.topic,
+    grade: key.grade,
+    chapter: key.chapter,
+    title: first.metadata.chapter_title || key.topic,
+    summary: clipSummary(first.content),
+    source_count: new Set(rows.map((row) => row.metadata.source_url).filter(Boolean)).size,
+    level: key.level,
+  };
+}
+
+function cropSummaries(rows: LessonRow[], query: LessonV2Query, language?: AgriLanguage): LessonV2Summary[] {
+  return listLessons(rows, { crop: query.crop, level: query.level }).lessons
+    .filter((lesson) => !language || lesson.id.endsWith(`.${language}`))
+    .map((lesson) => ({ ...lesson, track: "crop" as const }));
+}
+
+export function listLessonsV2(rows: LessonRow[], query: LessonV2Query = {}): { lessons: LessonV2Summary[]; language?: AgriLanguage; track?: LessonTrack } {
+  const topic = query.topic?.trim();
+  const topicGroups = topicGrouped(rows);
+  const matches = (language?: AgriLanguage) => {
+    const crops = !query.track || query.track === "crop" ? cropSummaries(rows, query, language) : [];
+    const topics = !query.track || query.track === "topic"
+      ? [...topicGroups.entries()]
+        .filter(([id, list]) => {
+          const parts = id.split(".");
+          const level = lessonLevel(list[0].metadata.doc_title ?? "", "textbook");
+          if (topic && parts[1] !== topic) return false;
+          if (query.level && level !== query.level) return false;
+          if (language && parts[4] !== language) return false;
+          if (query.crop) return false;
+          return true;
+        })
+        .map(([id, list]) => topicSummary(id, list))
+        .sort((a, b) => (a.grade ?? 0) - (b.grade ?? 0) || (a.chapter ?? 0) - (b.chapter ?? 0) || a.id.localeCompare(b.id))
+      : [];
+    return [...crops, ...topics];
+  };
+
+  const envelope = (lessons: LessonV2Summary[], language?: AgriLanguage) => ({
+    lessons,
+    ...(language ? { language } : {}),
+    ...(query.track ? { track: query.track } : {}),
+  });
+
+  if (!query.language) return envelope(matches());
+  const preferred = matches(query.language);
+  if (preferred.length) return envelope(preferred, query.language);
+  for (const language of LANGUAGES) {
+    if (language === query.language) continue;
+    const fallback = matches(language);
+    if (fallback.length) return envelope(fallback, language);
+  }
+  return envelope([], query.language);
+}
+
+export function lessonDetailV2(rows: LessonRow[], id: string): LessonV2Detail | null {
+  if (LESSON_ID.test(id)) {
+    const detail = lessonDetail(rows, id);
+    return detail ? { ...detail, track: "crop" } : null;
+  }
+  if (!TOPIC_ID.test(id)) return null;
+  const list = topicGrouped(rows).get(id);
+  if (!list?.length) return null;
+  const first = list[0];
+  const key = topicEligible(first)!;
+  return {
+    id,
+    track: "topic",
+    topic: key.topic,
+    grade: key.grade,
+    chapter: key.chapter,
+    title: first.metadata.chapter_title || key.topic,
+    level: key.level,
+    language: key.language,
     chunks: list.map((row) => ({ content: row.content, source_url: row.metadata.source_url })),
   };
 }
