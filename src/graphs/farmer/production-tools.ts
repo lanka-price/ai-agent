@@ -157,6 +157,30 @@ function keepOfficial<T extends { url?: string; title?: string; text?: string }>
   return rows.filter((row) => !isFixtureReference(row));
 }
 
+/** Archive rows keep video fields on metadata; the search_rag block shape is the same as a corpus hit. */
+function archiveVideo(hit: {
+  title?: string;
+  video_url?: unknown;
+  video_title?: unknown;
+  thumbnail_url?: unknown;
+  video_duration_seconds?: unknown;
+  metadata?: Record<string, unknown>;
+}): { video_url?: string; video_title?: string; thumbnail_url?: string; video_duration_seconds?: number } {
+  const meta = hit.metadata ?? {};
+  const videoUrl = typeof hit.video_url === "string" ? hit.video_url : typeof meta.video_url === "string" ? meta.video_url : undefined;
+  if (!videoUrl || !/^https:\/\//i.test(videoUrl)) return {};
+  const videoTitle = typeof hit.video_title === "string" ? hit.video_title : typeof meta.video_title === "string" ? meta.video_title : hit.title;
+  const thumbnail = typeof hit.thumbnail_url === "string" ? hit.thumbnail_url : typeof meta.thumbnail_url === "string" ? meta.thumbnail_url : undefined;
+  const duration = typeof hit.video_duration_seconds === "number" ? hit.video_duration_seconds
+    : typeof meta.video_duration_seconds === "number" ? meta.video_duration_seconds : undefined;
+  return {
+    video_url: videoUrl,
+    ...(videoTitle ? { video_title: videoTitle } : {}),
+    ...(thumbnail && /^https:\/\//i.test(thumbnail) ? { thumbnail_url: thumbnail } : {}),
+    ...(duration ? { video_duration_seconds: duration } : {}),
+  };
+}
+
 const rag = new RAGService();
 const search = new DuckDuckGoWebSearchProvider();
 const fetcher = new FetchEngine();
@@ -540,6 +564,7 @@ export const productionTools: FarmerTools = {
             text: hit.text,
             source: hit.sourceOrganization,
             url: hit.url,
+            ...archiveVideo(hit),
           })), need, ctx.judgeEvidence);
           if (!kept.length) {
             return {
@@ -559,12 +584,13 @@ export const productionTools: FarmerTools = {
                 text: hit.text.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 280),
                 url: typeof hit.url === "string" ? hit.url : undefined,
                 relevanceType: hit.relevance.relevanceType,
+                ...archiveVideo(hit),
               })),
             },
             evidenceRefs: kept.map((hit) => hit.id),
             meta: { tool: name, latencyMs: 0, ...(corpusMiss ? { corpusMiss } : {}) },
           };
-          // A timed-out corpus search has no video metadata. Do not pin that fallback for the next call.
+          // A timed-out corpus search is not cached, so the next call can retry the corpus.
           if (corpusMiss !== "UNAVAILABLE") rememberArchive(cacheKey, envelope);
           return envelope;
         }

@@ -281,6 +281,15 @@ describe("SupabaseAgriRepository", () => {
     expect(hits).toHaveLength(1);
   });
 
+  it("gives up after a second statement timeout", async () => {
+    const { client, rpc } = mockClient();
+    const timeout = { data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } };
+    rpc.mockResolvedValueOnce(timeout).mockResolvedValueOnce(timeout);
+    const repo = new SupabaseAgriRepository(() => client);
+    await expect(repo.matchDocuments([0.1, 0.2], "මිරිස් වගාව", 8, {})).rejects.toThrow(/AGRI_MATCH_FAILED/);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
   it("inserts in batches of 100 and ignores rows that already exist", async () => {
     const { client, upserts } = mockClient();
     const repo = new SupabaseAgriRepository(() => client);
