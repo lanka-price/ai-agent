@@ -23,18 +23,18 @@ const CROPS: Array<[string, RegExp]> = [
   ["maize", /\bmaize|\bcorn\b|බඩ\s?ඉරිඟු|சோளம்/iu],
   ["coconut", /\bcoconut|පොල්|தென்னை|தேங்காய்/iu],
   ["pumpkin", /\bpumpkin|වට්ටක්කා|பூசணி/iu],
-  ["okra", /\bokra|bandakka|බණ්ඩක්කා|வெண்டை/iu],
+  ["okra", /\bokra|bandakka|bindhi|බණ්ඩක්කා|බණ්ඩි|வெண்டை/iu],
   ["beetroot", /\bbeet\s?root|බීට්|பீட்ரூட்/iu],
   ["radish", /\bradish|රාබු|raddish|முள்ளங்கி/iu],
   ["snake_gourd", /\bsnake\s?gourd|පත්තු\s?වැල්|புடலங்காய்/iu],
-  ["cowpea", /\bcowpea|කව්පි|காராமணி/iu],
-  ["groundnut", /\bgroundnut|peanut|රටකජු|நிலக்கடலை/iu],
+  ["cowpea", /\bcowpea|vigna\s?unguiculata|කව්පි|මෑ|காராமணி/iu],
+  ["groundnut", /\bgroundnut|peanut|රටකජු|රට\s?කජු|ඉඩු|நிலக்கடலை/iu],
   ["tea", /\btea\s+(?:plantation|cultivat|estate|smallholder)|tea plantation|තේ\s?වගා|தேயிலை/iu],
   ["rubber", /\brubber|රබර්|இறப்பர்/iu],
   ["sugarcane", /\bsugar\s?cane|sugarcane|උක්|கரும்பு/iu],
   ["cinnamon", /\bcinnamon|කුරුඳු|கறுவா/iu],
   ["cardamom", /\bcardamom|එනසාල්|ஏலக்காய்/iu],
-  ["livestock", /\b(?:livestock|poultry|cattle|goat|buffalo)\b|පශු|කුකුළු|එළු|ගව/iu],
+  ["livestock", /\b(?:livestock|poultry|cattle|goat|buffalo)\b|පශු|කුකුළු|එළු|ගවය|ගව\s?පාලන|එළ\s?ගව|මු\s?ගව|ගව\s?වර්?ග/iu],
   ["mango", /\bmango|අඹ|மாம்பழ/iu],
   ["papaya", /\bpapaya|පැපොල්|பப்பாளி/iu],
   ["pineapple", /\bpineapple|අන්නාසි|அன்னாசி/iu],
@@ -49,4 +49,20 @@ export function detectCrop(...texts: Array<string | undefined>): string | null {
     if (pattern.test(haystack)) return crop === "big_onion" ? "onion" : crop;
   }
   return null;
+}
+
+function countMatches(haystack: string, pattern: RegExp): number {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  return haystack.match(new RegExp(pattern.source, flags))?.length ?? 0;
+}
+
+/** Tag only when one crop is named more than once in the title plus opening text. */
+export function confidentCrop(...texts: Array<string | undefined>): string | null {
+  const haystack = texts.filter(Boolean).join(" ");
+  if (!haystack) return null;
+  const hits = CROPS
+    .map(([crop, pattern]) => [crop === "big_onion" ? "onion" : crop, countMatches(haystack, pattern)] as const)
+    .filter(([, count]) => count > 1);
+  const crops = [...new Set(hits.map(([crop]) => crop))];
+  return crops.length === 1 ? crops[0] : null;
 }
