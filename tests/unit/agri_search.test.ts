@@ -309,6 +309,31 @@ describe("search_rag tool", () => {
     expect(envelope.evidenceRefs).toEqual(["rag_1"]);
   });
 
+  it("keeps archive video metadata when the corpus times out twice", async () => {
+    mocks.corpus.mockResolvedValue({ kind: "fallback", reason: "UNAVAILABLE" });
+    mocks.ragSearch.mockResolvedValue([{
+      evidenceId: "rag_video",
+      title: "කෙසෙල් වගාව",
+      text: "කෙසෙල් පැළ සිටුවීමට පෙර අල පිරිසිදු කරන්න.",
+      sourceOrganization: "DOA",
+      url: "https://www.youtube.com/watch?v=archive1",
+      metadata: {
+        video_url: "https://www.youtube.com/watch?v=archive1",
+        video_title: "කෙසෙල් වගා වීඩියෝව",
+        thumbnail_url: "https://i.ytimg.com/vi/archive1/hqdefault.jpg",
+      },
+    }]);
+    const envelope = await productionTools.call("search_rag", { query: "banana planting" }, { ...ctx("banana planting video", "banana"), need: undefined });
+    expect(envelope.status).toBe("OK");
+    expect(envelope.meta).toMatchObject({ corpusMiss: "UNAVAILABLE" });
+    const blocks = (envelope.data as { blocks: Array<Record<string, unknown>> }).blocks;
+    expect(blocks[0]).toMatchObject({
+      video_url: "https://www.youtube.com/watch?v=archive1",
+      video_title: "කෙසෙල් වගා වීඩියෝව",
+      thumbnail_url: "https://i.ytimg.com/vi/archive1/hqdefault.jpg",
+    });
+  });
+
   it("reports the corpus miss when the archive has nothing either", async () => {
     mocks.corpus.mockResolvedValue({ kind: "fallback", reason: "NO_MATCH_FOR_CROP", topScore: 0.5 });
     mocks.ragSearch.mockResolvedValue([]);
