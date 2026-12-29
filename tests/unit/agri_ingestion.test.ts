@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { chunkSections } from "../../src/ingestion/chunker.js";
 import { parseRobots, robotsAllows } from "../../src/ingestion/crawler.js";
-import { detectCrop } from "../../src/ingestion/crops.js";
+import { confidentCrop, detectCrop } from "../../src/ingestion/crops.js";
 import { estimateTokens, TokenBudget } from "../../src/ingestion/embedder.js";
 import { fmToUnicode, isFmFont, isOtherLegacyFont } from "../../src/ingestion/parsers/fm-sinhala.js";
 import {
@@ -11,7 +11,7 @@ import {
 import { figureCaption, type Run } from "../../src/ingestion/parsers/pdf.js";
 import { isoDurationSeconds, transcriptSections } from "../../src/ingestion/parsers/youtube.js";
 import { CERTIFICATE_TEXT, pestTopics } from "../../src/ingestion/pest-topics.js";
-import { DAPH_CIRCULAR, DAPH_PDF, INSTITUTE_SKIP, languageFromInstituteUrl, pdfUrlsInHtml } from "../../src/ingestion/institutes.js";
+import { DAPH_CIRCULAR, DAPH_PDF, INSTITUTE_SKIP, instituteHostEnabled, languageFromInstituteUrl, pdfUrlsInHtml } from "../../src/ingestion/institutes.js";
 import { encodeHref, faoPdfUrl, parseHartiListing, parseWpJson } from "../../src/ingestion/sources.js";
 import { docSlug } from "../../src/ingestion/supabaseWriter.js";
 
@@ -117,6 +117,7 @@ describe("legacy FM Sinhala fonts", () => {
   it("recognises FM and other legacy subset fonts", () => {
     expect(isFmFont("HVLJVT+FMSamanthax")).toBe(true);
     expect(isFmFont("ABCDEF+Sandaya")).toBe(true);
+    expect(isFmFont("MJIAME+Aradana")).toBe(true);
     expect(isFmFont("NotoSansSinhala")).toBe(false);
     expect(isOtherLegacyFont("XYZ+DL-Manel")).toBe(true);
   });
@@ -138,6 +139,17 @@ describe("crop detection", () => {
     expect(detectCrop("ගම්මිරිස් වගාව")).toBe("pepper");
     expect(detectCrop("Sepalika Flower Tea")).toBeNull();
     expect(detectCrop("sweet potato spacing")).toBe("sweet_potato");
+    expect(detectCrop("bindhi cultivation")).toBe("okra");
+    expect(detectCrop("ඉඩු වගාව")).toBe("groundnut");
+    expect(detectCrop("බෝගවලට පොහොර යෙදීම")).toBeNull();
+    expect(detectCrop("මෑ වගාව")).toBe("cowpea");
+  });
+
+  it("tags a crop only when the title and opening name it more than once", () => {
+    expect(confidentCrop("Okra guide", "බණ්ඩක්කා වගාව")).toBe("okra");
+    expect(confidentCrop("Weather bulletin", "today rain")).toBeNull();
+    expect(confidentCrop("Tomato and chilli", "tomato chilli")).toBeNull();
+    expect(confidentCrop("Carrot", "spacing")).toBeNull();
   });
 });
 
@@ -338,6 +350,10 @@ describe("institute guide filters", () => {
     expect(INSTITUTE_SKIP.test("http://www.dea.gov.lk/wp-content/uploads/2020/07/2018-final-admin-report-English.pdf")).toBe(true);
     expect(languageFromInstituteUrl("http://www.dea.gov.lk/wp-content/uploads/2020/07/CinnamonPests_sn.pdf")).toBe("si");
     expect(languageFromInstituteUrl("https://dea.gov.lk/cinnamon/", "Cinnamon")).toBeUndefined();
+    expect(instituteHostEnabled("dea.gov.lk", false)).toBe(false);
+    expect(instituteHostEnabled("daph.gov.lk", false)).toBe(false);
+    expect(instituteHostEnabled("tri.lk", false)).toBe(true);
+    expect(instituteHostEnabled("dea.gov.lk", true)).toBe(true);
     expect(pdfUrlsInHtml('src="https://rrisl-backend.77.42.26.240.sslip.io/uploads/Hand_Book_Volume_1_Agronomy_d93fc548ae.pdf\\"', "https://www.rrisl.gov.lk/")).toEqual([
       "https://rrisl-backend.77.42.26.240.sslip.io/uploads/Hand_Book_Volume_1_Agronomy_d93fc548ae.pdf",
     ]);

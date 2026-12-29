@@ -11,6 +11,12 @@ export const DAPH_CIRCULAR = /\/\d-\d{4}(?:\([^)]+\))?(?:\.*)?\.pdf$/i;
 export const DAPH_PDF = /circular|guideline|criteria|breed|goat|cattle|dairy|livestock|manual|leaflet|transport|things[_ ]to[_ ]do|කළ යුතු|පශු|එළු|ගව/i;
 
 const PER_HOST = 48;
+/** Production VM TCP to 43.224.126.115 times out. Crawl these hosts only from the ingest workstation. */
+export const LOCAL_ONLY_INSTITUTE_HOSTS = new Set(["dea.gov.lk", "daph.gov.lk"]);
+
+export function instituteHostEnabled(host: string, localHosts = process.env.AGRI_INGEST_LOCAL_HOSTS === "true"): boolean {
+  return localHosts || !LOCAL_ONLY_INSTITUTE_HOSTS.has(host);
+}
 
 export function languageFromInstituteUrl(url: string, label = ""): AgriLanguage | undefined {
   const text = `${url} ${label}`;
@@ -219,6 +225,10 @@ function htmlDoc(url: string, title: string, listing: Listing): SourceDocument {
 export async function discoverInstituteGuides(ctx: IngestContext): Promise<SourceDocument[]> {
   const docs = new Map<string, SourceDocument>();
   for (const listing of LISTINGS) {
+    if (!instituteHostEnabled(listing.host)) {
+      ctx.log(`institute-guides: skip ${listing.host}; local-only host. Set AGRI_INGEST_LOCAL_HOSTS=true on the ingest workstation.`);
+      continue;
+    }
     const found = new Map<string, SourceDocument>();
     const pinned = new Set<string>();
     for (const page of listing.pages) {
