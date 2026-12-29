@@ -329,14 +329,18 @@ describe("research agent", () => {
     }
   });
 
-  it("marks restored weather as an earlier reading so a follow-up asks again", async () => {
-    const tools = toolsOf(async (name) => ok(name, {
-      location: "Welimada", source: "OpenWeatherMap", observedAt: "2026-12-28T10:00:00Z", condition: "Rain", temperatureC: 22,
-    }, ["weather:Welimada"]));
+  it("makes a weather follow-up call get_weather_data again instead of reusing the earlier reading", async () => {
+    const calls: string[] = [];
+    const tools = toolsOf(async (name) => {
+      calls.push(name);
+      return ok(name, {
+        location: "Welimada", source: "OpenWeatherMap", observedAt: "2026-12-28T10:00:00Z", condition: "Rain", temperatureC: 22,
+      }, ["weather:Welimada"]);
+    });
     await runFarmerAgent(
       { message: "What is the weather in Welimada?", language: "en", sessionId: "case-weather-stale" },
       {
-        chat: chatOf(async ({ messages }) => messages.some((message) => message.role === "tool")
+        chat: chatOf(async ({ messages }) => messages.some((message) => message.role === "tool" && message.name === "get_weather_data")
           ? { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
               summary: "Welimada is raining.", sections: [], metrics: [], images: [], limitations: [],
             } }] }
@@ -345,22 +349,30 @@ describe("research agent", () => {
       },
     );
 
-    let note = "";
-    await runFarmerAgent(
+    let instruction = "";
+    let sawEarlierWeather = false;
+    const second = await runFarmerAgent(
       { message: "weather eka balala kiyanna", language: "en", sessionId: "case-weather-stale" },
       {
         chat: chatOf(async ({ messages }) => {
-          const earlier = messages.find((message) => message.role === "tool" && message.toolCallId.startsWith("earlier:"));
-          if (earlier && !note) note = earlier.content;
+          instruction = messages.filter((message) => message.role === "user").map((message) => message.content).join("\n");
+          sawEarlierWeather = messages.some((message) => message.role === "tool" && message.name === "get_weather_data" && message.toolCallId.startsWith("earlier:"));
+          const fetched = messages.some((message) => message.role === "tool" && message.name === "get_weather_data" && !message.toolCallId.startsWith("earlier:"));
+          if (!fetched && messages.some((message) => message.role === "user" && message.content.includes("Call get_weather_data") && message.content.includes("now"))) {
+            return { text: "", toolCalls: [{ id: "weather-again", name: "get_weather_data", args: { location: "Welimada" } }] };
+          }
+          if (!fetched) return { text: "Welimada was raining earlier.", toolCalls: [] };
           return { text: "", toolCalls: [{ id: "present", name: "present_answer", args: {
-            summary: "The earlier reading is not current.", sections: [], metrics: [], images: [], limitations: [],
+            summary: "Welimada is raining now.", sections: [], metrics: [], images: [], limitations: [],
           } }] };
         }),
         tools,
       },
     );
-    expect(note).toContain("Call get_weather_data again");
-    expect(note).toContain("2026-12-28T10:00:00Z");
+    expect(instruction).toContain("Call get_weather_data");
+    expect(sawEarlierWeather).toBe(false);
+    expect(calls.filter((name) => name === "get_weather_data")).toHaveLength(2);
+    expect(second.toolTrace).toContain("get_weather_data");
   });
 
   it("stops offering questions after the case limit and answers with what it has", async () => {

@@ -60,6 +60,8 @@ interface RunBag {
   presented?: CheckedAnswer;
   /** Set once a reply that arrived empty has been asked for again. */
   nudged?: boolean;
+  /** Set once a weather follow-up that reused an earlier reading has been asked to fetch again. */
+  weatherNudged?: boolean;
   claims: FarmerOutput["claims"];
   evidence: Array<{ id: string; source?: string; note: string }>;
   iteration: number;
@@ -106,9 +108,20 @@ function ranThisTurn(bag: RunBag): number {
   return bag.executed.filter((record) => !record.id.startsWith(CARRIED_ID)).length;
 }
 
+function asksCurrentWeather(message: string): boolean {
+  return /\bweather\b|\brain\b|කාලගුණ|වැස්ස|வானிலை|மழை/i.test(message);
+}
+
+function earlierWeather(research: ResearchCase | undefined): CaseFinding | undefined {
+  return research?.findings.find((finding) => finding.tool === "get_weather_data");
+}
+
 /** Results from earlier turns of the case, restored as records so the model can use them without calling again. */
-function carriedRecords(research: ResearchCase | undefined): ToolExecutionRecord[] {
+function carriedRecords(research: ResearchCase | undefined, message: string): ToolExecutionRecord[] {
+  const dropWeather = asksCurrentWeather(message);
   return (research?.findings ?? []).flatMap((finding, index) => {
+    // A question that asks to check the weather must not be answered from an earlier reading.
+    if (dropWeather && finding.tool === "get_weather_data") return [];
     try {
       const parsed = JSON.parse(finding.content) as Pick<ToolEnvelope, "status" | "data" | "warnings" | "nextActions" | "evidenceRefs" | "meta">;
       // A warning status belongs to the question that asked for it.
@@ -291,7 +304,9 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
   const researchGroups = (understanding: FarmerInput["understanding"]): CapabilityGroup[] =>
     [...new Set<CapabilityGroup>([...(understanding ? groupsForUnderstanding(understanding) : []), "RESEARCH", "CROP", "DOCUMENT", "IMAGE", "WEATHER"])];
 
-  const carried = carriedRecords(research);
+  const weatherFollowUp = Boolean(research && asksCurrentWeather(input.message) && earlierWeather(research));
+  const carried = carriedRecords(research, input.message);
+  const weatherPlace = String(earlierWeather(research)?.args.location ?? "").trim();
   // What the photo check saw counts as something the farmer reported seeing, for the model and for the checks.
   const observed = input.photo ? [photoRecord(input.photo)] : [];
   const graph = new StateGraph(Channel)
@@ -302,17 +317,25 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
         messages: [
           { role: "system", content: FARMER_SYSTEM_PROMPT },
           { role: "user", content: farmerUserMessage(input, research) },
+          ...(weatherFollowUp
+            ? [{ role: "user" as const, content: `An earlier weather reading in this case is not current. Call get_weather_data${weatherPlace ? ` for ${weatherPlace}` : ""} before answering.` }]
+            : []),
           ...(carried.length
             ? [
-              { role: "user" as const, content: `Results of research already done earlier in this case follow. Use them and do not repeat a call unless you need something they did not give.` },
+              { role: "user" as const, content: weatherFollowUp
+                ? "Results of research already done earlier in this case follow. Use them and do not repeat a call unless you need something they did not give. Weather was left out because the earlier reading is not current."
+                : "Results of research already done earlier in this case follow. Use them and do not repeat a call unless you need something they did not give." },
               ...carriedMessages(carried),
             ]
             : []),
         ],
         executed: [...carried, ...observed],
-        capabilities: research?.pending
-          ? researchGroups(research.understanding)
-          : input.understanding ? groupsForUnderstanding(input.understanding) : withMarketTools(input.message, initial.focus),
+        capabilities: (() => {
+          const groups = research?.pending
+            ? researchGroups(research.understanding)
+            : input.understanding ? groupsForUnderstanding(input.understanding) : withMarketTools(input.message, initial.focus);
+          return weatherFollowUp && !groups.includes("WEATHER") ? [...groups, "WEATHER"] : groups;
+        })(),
       };
       // The photo check already ran before the agent; it stays in the activity list as a completed step.
       bag.tasks = emitProgress(input.runId, observed.length
@@ -501,6 +524,19 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       bag.text = decision.text;
       if (!decision.toolCalls.length && !priceTask) logger.debug({ requestId: bag.requestId, tools: bag.toolTrace, text: decision.text.slice(0, 2000) }, "Model answered in text after research");
       // A reply that arrived empty, without text or a call, would end as an empty answer. It is asked for once more.
+      const fetchedWeather = bag.executed.some((record) => record.name === "get_weather_data" && !record.id.startsWith(CARRIED_ID));
+      if (weatherFollowUp && !fetchedWeather && !decision.toolCalls.some((call) => call.name === "get_weather_data") && visible.some((tool) => tool.name === "get_weather_data")) {
+        if (!bag.weatherNudged) {
+          bag.weatherNudged = true;
+          bag.messages = [...bag.messages, { role: "user", content: `The earlier weather reading is not current. Call get_weather_data${weatherPlace ? ` for ${weatherPlace}` : ""} now, then answer.` }];
+          bag.route = "agent";
+          return { bag };
+        }
+        // The follow-up asked for the weather and the model still answered from the earlier reading.
+        bag.messages = [...bag.messages, { role: "assistant", content: "", toolCalls: [{ id: "weather-refresh", name: "get_weather_data", args: weatherPlace ? { location: weatherPlace } : {} }] }];
+        bag.route = "tools";
+        return { bag };
+      }
       if (!decision.toolCalls.length && !decision.text.trim() && !bag.nudged && visible.some((tool) => tool.name === "present_answer") && ranThisTurn(bag) > (input.photo ? 1 : 0)) {
         bag.nudged = true;
         bag.messages = [...bag.messages, { role: "user", content: "Your last reply arrived empty. Call present_answer now with the answer: the direct answer in summary, each list under a heading in sections, up to four facts as metrics, the pictures that came from tool results, and what is not confirmed in limitations." }];

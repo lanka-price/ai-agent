@@ -11,6 +11,7 @@ import {
 import { figureCaption, type Run } from "../../src/ingestion/parsers/pdf.js";
 import { isoDurationSeconds, transcriptSections } from "../../src/ingestion/parsers/youtube.js";
 import { CERTIFICATE_TEXT, pestTopics } from "../../src/ingestion/pest-topics.js";
+import { DAPH_CIRCULAR, DAPH_PDF, INSTITUTE_SKIP, languageFromInstituteUrl, pdfUrlsInHtml } from "../../src/ingestion/institutes.js";
 import { encodeHref, faoPdfUrl, parseHartiListing, parseWpJson } from "../../src/ingestion/sources.js";
 import { docSlug } from "../../src/ingestion/supabaseWriter.js";
 
@@ -129,6 +130,14 @@ describe("crop detection", () => {
     expect(detectCrop("මාළු මිරිස් වගාව")).toBe("capsicum");
     expect(detectCrop("2. Guvava Information")).toBe("guava");
     expect(detectCrop("Weather bulletin")).toBeNull();
+    expect(detectCrop("ගොවා වගාව")).toBe("cabbage");
+    expect(detectCrop("තේ වගාව")).toBe("tea");
+    expect(detectCrop("rubber fertilizer")).toBe("rubber");
+    expect(detectCrop("sugarcane seedcane")).toBe("sugarcane");
+    expect(detectCrop("cardamom Vazhukka")).toBe("cardamom");
+    expect(detectCrop("ගම්මිරිස් වගාව")).toBe("pepper");
+    expect(detectCrop("Sepalika Flower Tea")).toBeNull();
+    expect(detectCrop("sweet potato spacing")).toBe("sweet_potato");
   });
 });
 
@@ -295,6 +304,43 @@ describe("PDF figure captions", () => {
   it("falls back to the text printed beside an uncaptioned figure", () => {
     const runs = [run("SL-GAP සහතිකකරණය මගින් ගොවිපළ", 200, 150, 290)];
     expect(figureCaption(figure, runs)).toBe("SL-GAP සහතිකකරණය මගින් ගොවිපළ");
+  });
+});
+
+describe("institute guide filters", () => {
+  it("skips DAPH monthly bulletins, outlooks and forecasts", () => {
+    for (const url of [
+      "https://daph.gov.lk/files/uploads/documents/downloads/Poultry Monthly Bulietin August 2024.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/Aug_2018.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/October.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/Livestock Outlook 2024 - 2025.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/Poultry_Sector_Forecast_2024.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/MonthlyReturn2019January.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/dairy_buetin.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/dairy_bull2019.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/live_stat_bul_2017.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/Sept_095300.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/Annual_Report_DAPH_2022.pdf",
+      "https://daph.gov.lk/files/uploads/documents/downloads/ar_2015_new.pdf",
+      "http://www.dea.gov.lk/technicalbooks/Cinnamon.pdf",
+    ]) {
+      expect(INSTITUTE_SKIP.test(url), url).toBe(true);
+    }
+  });
+
+  it("keeps numbered DAPH circulars and breeding guidelines", () => {
+    expect(DAPH_CIRCULAR.test("https://daph.gov.lk/files/uploads/documents/downloads/6-2005....pdf")).toBe(true);
+    expect(DAPH_PDF.test("Guideline (S) https://daph.gov.lk/files/uploads/pdf_document/0-1725344230.pdf")).toBe(true);
+    expect(INSTITUTE_SKIP.test("Application for Breed-able Goats")).toBe(true);
+    expect(INSTITUTE_SKIP.test("https://daph.gov.lk/files/uploads/documents/downloads/10_things_to_do_si.pdf")).toBe(false);
+    expect(INSTITUTE_SKIP.test("https://tri.lk/wp-content/uploads/2026/06/Advisory_Circular_DM1e_2024.pdf")).toBe(false);
+    expect(INSTITUTE_SKIP.test("https://daph.gov.lk/files/uploads/documents/downloads/2-2000.pdf")).toBe(false);
+    expect(INSTITUTE_SKIP.test("http://www.dea.gov.lk/wp-content/uploads/2020/07/2018-final-admin-report-English.pdf")).toBe(true);
+    expect(languageFromInstituteUrl("http://www.dea.gov.lk/wp-content/uploads/2020/07/CinnamonPests_sn.pdf")).toBe("si");
+    expect(languageFromInstituteUrl("https://dea.gov.lk/cinnamon/", "Cinnamon")).toBeUndefined();
+    expect(pdfUrlsInHtml('src="https://rrisl-backend.77.42.26.240.sslip.io/uploads/Hand_Book_Volume_1_Agronomy_d93fc548ae.pdf\\"', "https://www.rrisl.gov.lk/")).toEqual([
+      "https://rrisl-backend.77.42.26.240.sslip.io/uploads/Hand_Book_Volume_1_Agronomy_d93fc548ae.pdf",
+    ]);
   });
 });
 

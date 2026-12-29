@@ -43,11 +43,15 @@ async function getJson(fetcher: Fetch, url: string): Promise<Record<string, unkn
 export async function searchYoutube(
   apiKey: string,
   terms: string[],
-  options: { perTerm?: number; publishedAfter?: string; channelId?: string; fetcher?: Fetch } = {},
+  options: { perTerm?: number; publishedAfter?: string; channelId?: string; channelIds?: string[]; fetcher?: Fetch } = {},
 ): Promise<YoutubeVideo[]> {
   const fetcher: Fetch = options.fetcher ?? ((url) => fetch(url, { signal: AbortSignal.timeout(15_000) }));
   const ids = new Set<string>();
-  const searches = [...(options.channelId ? [{ channelId: options.channelId, term: "" }] : []), ...terms.map((term) => ({ term, channelId: undefined }))];
+  const channelIds = [...new Set([...(options.channelIds ?? []), ...(options.channelId ? [options.channelId] : [])])];
+  const searches = [
+    ...channelIds.map((channelId) => ({ channelId, term: "" })),
+    ...terms.map((term) => ({ term, channelId: undefined as string | undefined })),
+  ];
   for (const { term, channelId } of searches) {
     const params = new URLSearchParams({
       part: "snippet", type: "video", maxResults: String(options.perTerm ?? 10),
@@ -95,8 +99,12 @@ If the speech is unavailable or unintelligible, return only NO_USABLE_TRANSCRIPT
 const ENTERTAINMENT_TITLE = /\b(?:song|music|comedy|funny|shorts?|vlogs?|trailer|movie|reaction|dj|remix|challenge|poetry|prayer)\b|ගීත|සංගීත|හාස්‍ය|චිත්‍රපට|කවියා|வலைப்பதிவு|பாடல்|நகைச்சுவை/i;
 const CAMPAIGN_TITLE = /\b(?:election(?:s)?|voted for|campaign rally)\b|ඡන්දය|මැතිවරණ|தேர்தல்/i;
 /** A crop name in a recipe title is not cultivation guidance. Bare searches such as පොල් return these. */
-const COOKING_TITLE = /\b(?:recipe|cooking|cake|pudding|popsicles?|toffee|sambol|toddy)\b|සම්බෝල|රා හද|COOKING SHOW/i;
-const AGRICULTURE_TITLE = /\b(?:agri\w*|farm\w*|crop\w*|cultivat\w*|gardening|harvest\w*|paddy|planting|transplanting|irrigation|pest|fertili[sz]\w*|compost|fungicide|coconut|cabbage|tomato|nursery|bonsai|anthurium)\b|වගා|ගොවි|කෘෂි|පළිබෝධ|අස්වැන්න|අස්වනු|කුඹුරු|ගොයම්|ගෙවත්තේ|පොහොර|පැළ|වවමු|කොළ කොඩ|කොල කොඩ|දිලීර|පොල්|ගෝවා|කෝමාරිකා|තක්කාලි|තවාන්|මධ්‍යස්ථාන|බොන්සායි|ඇල් හාලේ|விவசாய|பயிர்|அறுவடை|உரம்|பூச்சி/i;
+const COOKING_TITLE = /\b(?:recipe|cooking|cake|pudding|popsicles?|toffee|sambol|toddy|curry|mallung|mallum|rott?i|aggala|juice)\b|සම්බෝල|රා හද|COOKING SHOW|උයමු|හදමු|හදන්න|මැල්ලුම|රොටි|අග්ගලා/i;
+const NOT_GUIDANCE_TITLE = /\b(?:land sale|for sale|tower pot|making ideas)\b|අක්කර|ඉඩම් කඩම්|Idam Kadam|කෝමාරිකා|aloe/i;
+/** Cultivation titles, including the spellings පැල/පැළ and ගෝවා/ගොවා. */
+export const CULTIVATION_TITLE = /වගා|ගොවි|කෘෂි|පැළ|පැල|තවාන|පළිබෝධ|පොහොර|බොන්සායි|\b(?:cultivat\w*|nursery|bonsai|pest|deficien\w*|fertili[sz]\w*|white fly|whitefly|plantation)\b/i;
+const NEWS_CHANNEL = /news\s?first|ada derana|hiru news|news\./i;
+const AGRICULTURE_TITLE = /\b(?:agri\w*|farm\w*|crop\w*|cultivat\w*|gardening|harvest\w*|paddy|planting|transplanting|irrigation|pest|fertili[sz]\w*|compost|fungicide|coconut|cabbage|tomato|nursery|bonsai|anthurium)\b|වගා|ගොවි|කෘෂි|පළිබෝධ|අස්වැන්න|අස්වනු|කුඹුරු|ගොයම්|ගෙවත්තේ|පොහොර|පැළ|පැල|වවමු|කොළ කොඩ|කොල කොඩ|දිලීර|පොල්|ගෝවා|ගොවා|තක්කාලි|තවාන්|මධ්‍යස්ථාන|බොන්සායි|ඇල් හාලේ|තේ|කුරුඳු|விவசாய|பயிர்|அறுவடை|உரம்|பூச்சி/i;
 
 export function isEntertainmentTitle(title: string): boolean {
   return ENTERTAINMENT_TITLE.test(title);
@@ -106,6 +114,13 @@ export function isEntertainmentTitle(title: string): boolean {
 const OFFICIAL_CHANNEL = /(?:department of agriculture|\bdoa\b|krushi|agricultur|govt|government|extension|university|research institute|පොල්|කෘෂි|ගොවි|උපදේශ|වගාකරු|නිල)/i;
 
 export const DOA_KRUSHI_TV_CHANNEL_ID = "UCwqwTedFo7F-ZzirNV2iEOQ";
+/** Official channels searched with the corrected cultivation terms. Captioned uploads only. */
+export const OFFICIAL_YOUTUBE_CHANNELS = [
+  DOA_KRUSHI_TV_CHANNEL_ID,
+  "UCIPcQA_orCGHCvJK5P3RLWA", // Department of Export Agriculture
+  "UC_7RQoVLpawM0DaVIfOgkjg", // Tea Research Institute
+  "UCCnooEjr_2SZKkvyJIwybQA", // Coconut Research Institute
+];
 
 export function preferOfficialChannels<T extends { channel: string; channelId?: string }>(videos: T[]): T[] {
   const priority = (video: T) => video.channelId === DOA_KRUSHI_TV_CHANNEL_ID ? 2 : Number(OFFICIAL_CHANNEL.test(video.channel));
@@ -117,6 +132,7 @@ export function youtubeSkipReason(video: YoutubeVideo): string | undefined {
       !Number.isFinite(Date.parse(video.publishedAt))) return "incomplete metadata";
   if (isEntertainmentTitle(video.title)) return "entertainment title";
   if (COOKING_TITLE.test(video.title)) return "cooking title";
+  if (NOT_GUIDANCE_TITLE.test(video.title) || NEWS_CHANNEL.test(video.channel)) return "not cultivation guidance";
   if (CAMPAIGN_TITLE.test(video.title)) return "political coverage";
   if (!AGRICULTURE_TITLE.test(video.title)) return "no agriculture topic in title";
   if (!video.hasCaptions) return "no captions";
