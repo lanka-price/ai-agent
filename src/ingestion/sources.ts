@@ -157,9 +157,43 @@ const doa: SourceDefinition = {
       if (rows.length < 100) break;
     }
     for (const slug of [...new Set(rrdi)].sort()) docs.push(await doaPage(ctx, slug, "paddy"));
+    docs.push(...APPROVED_GUIDE_PDFS);
     return docs;
   },
 };
+
+/** Reviewed DOA and NSF PDFs. No public 2019 fertilizer-recommendations PDF was found; the RRDI page is HTML with no file link. */
+const APPROVED_GUIDE_PDFS: SourceDocument[] = [
+  {
+    url: "https://doa.gov.lk/wp-content/uploads/2020/05/Paddy-disease-1.pdf",
+    title: "Paddy diseases",
+    format: "pdf",
+    docType: "guide",
+    sourceName: "Department of Agriculture Sri Lanka",
+    crop: "paddy",
+    maxPages: 40,
+    maxOcrPages: 20,
+  },
+  {
+    url: "https://doa.gov.lk/wp-content/uploads/2021/01/3.-pest_Risk_Analysis.pdf",
+    title: "Pest risk analysis",
+    format: "pdf",
+    docType: "guide",
+    sourceName: "Department of Agriculture Sri Lanka",
+    maxPages: 40,
+    maxOcrPages: 20,
+  },
+  {
+    url: "https://dl.nsf.gov.lk/server/api/core/bitstreams/0e1c7f22-93e4-41da-a8a8-6dbbc238348a/content",
+    title: "Integrated Pest Management of food crops",
+    format: "pdf",
+    docType: "research",
+    sourceName: "National Science Foundation of Sri Lanka",
+    language: "en",
+    maxPages: 24,
+    maxOcrPages: 20,
+  },
+];
 
 const DMC = "https://www.dmc.gov.lk";
 const DMC_LISTING = (type: number) => `${DMC}/index.php?option=com_dmcreports&view=reports&Itemid=273&report_type_id=${type}&lang=en`;
@@ -274,9 +308,32 @@ const harti: SourceDefinition = {
         if (!rows.length || rows.every((item) => item.year < sinceYear)) break;
       }
     }
+    for (const pinned of HARTI_PINNED_REPORTS) docs.set(pinned.url, pinned);
     return [...docs.values()];
   },
 };
+
+/** Older reports kept for the next successful HARTI crawl after the expired certificate is renewed. */
+const HARTI_PINNED_REPORTS: SourceDocument[] = [
+  {
+    url: "https://www.harti.gov.lk/assets/pdf/publications/1/report_175.pdf",
+    title: "HARTI research report 175",
+    format: "pdf",
+    docType: "research",
+    sourceName: "HARTI",
+    maxPages: 24,
+    maxOcrPages: 20,
+  },
+  {
+    url: "https://www.harti.gov.lk/assets/pdf/publications/1/report_226.pdf",
+    title: "HARTI research report 226",
+    format: "pdf",
+    docType: "research",
+    sourceName: "HARTI",
+    maxPages: 24,
+    maxOcrPages: 20,
+  },
+];
 
 const YOUTUBE_TERMS = [
   "කුඹුරු වගා", "පළිබෝධ පාලනය", "කාබනික වගා", "මිරිස් වගා",

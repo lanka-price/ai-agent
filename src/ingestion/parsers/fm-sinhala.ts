@@ -81,8 +81,8 @@ export function fmToUnicode(text: string): string {
 export function isFmFont(fontName: string | undefined): boolean {
   if (!fontName) return false;
   const base = fontName.includes("+") ? fontName.slice(fontName.indexOf("+") + 1) : fontName;
-  // Sandaya fonts use the FM keyboard layout.
-  return /^(?:FM[A-Z]|Sandaya)/.test(base);
+  // Sandaya fonts use the FM keyboard layout. Some DOA guides embed FM-encoded text under Aradana, Amalee, Derana, Kusum and Parasathu.
+  return /^(?:FM[A-Z]|Sandaya|Aradana|Amalee|Derana|Kusum|Parasathu)/i.test(base);
 }
 
 /** Legacy Sinhala/Tamil fonts this converter does not cover; their pages go to OCR instead. */
