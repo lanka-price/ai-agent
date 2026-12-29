@@ -139,6 +139,9 @@ describe("crop detection", () => {
     expect(detectCrop("ගම්මිරිස් වගාව")).toBe("pepper");
     expect(detectCrop("Sepalika Flower Tea")).toBeNull();
     expect(detectCrop("sweet potato spacing")).toBe("sweet_potato");
+    expect(detectCrop("How to Grow Beets")).toBe("beetroot");
+    expect(detectCrop("පතෝල වගාව")).toBe("snake_gourd");
+    expect(detectCrop("වැල් දොඩම් වගාව")).toBeNull();
     expect(detectCrop("bindhi cultivation")).toBe("okra");
     expect(detectCrop("ඉඩු වගාව")).toBe("groundnut");
     expect(detectCrop("බෝගවලට පොහොර යෙදීම")).toBeNull();

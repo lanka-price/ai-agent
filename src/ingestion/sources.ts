@@ -402,8 +402,36 @@ const YOUTUBE_TERMS = [
 ];
 /** Batch 3 cultivation searches. Bare පොල් returns recipes; කෝමාරිකා is aloe, not cabbage. */
 export const YOUTUBE_BATCH3_TERMS = ["ගෝවා වගාව", "පොල් වගාව", "තේ වගාව", "කුඹුරු වගාව", "කුරුඳු වගාව"];
+/** Corpus Sinhala for snake gourd is පතෝල. වැල් දොඩම් is passion fruit. English terms fill gaps the Sinhala search misses. */
+export const YOUTUBE_BATCH4_TERMS = [
+  "බතල වගාව", "බීට් වගාව", "පතෝල වගාව", "සෝයා වගාව",
+  "sweet potato cultivation", "beetroot cultivation", "snake gourd cultivation", "soybean cultivation",
+];
+const YOUTUBE_BATCH4_CROPS = ["sweet_potato", "beetroot", "snake_gourd", "soybean"] as const;
+/** Gap-crop titles often say grow, plant, වවමු rather than වගා. */
+const BATCH4_TITLE = /වගා|ගොවි|කෘෂි|පැළ|පැල|තවාන|පළිබෝධ|පොහොර|වවමු|වවන|වවන්න|\b(?:cultivat\w*|grow\w*|plant\w*|nursery|pest|fertili[sz]\w*|harvest\w*)\b/i;
 const YOUTUBE_RUN_CAP = 50;
 const YOUTUBE_BATCH3_CAP = 30;
+const YOUTUBE_BATCH4_CAP = 25;
+
+/** Keep each gap crop represented before filling the remaining slots. */
+function takeBatch4<T extends { title: string; description: string }>(videos: T[], cap: number): T[] {
+  const buckets = new Map<string, T[]>(YOUTUBE_BATCH4_CROPS.map((crop) => [crop, []]));
+  for (const video of videos) {
+    const crop = detectCrop(video.title) ?? detectCrop(video.description.replace(/https?:\/\/\S+|#\S+/g, " "));
+    if (crop && buckets.has(crop)) buckets.get(crop)!.push(video);
+  }
+  const selected: T[] = [];
+  const perCrop = Math.max(1, Math.ceil(cap / YOUTUBE_BATCH4_CROPS.length));
+  for (const crop of YOUTUBE_BATCH4_CROPS) selected.push(...(buckets.get(crop) ?? []).slice(0, perCrop));
+  for (const crop of YOUTUBE_BATCH4_CROPS) {
+    for (const video of buckets.get(crop) ?? []) {
+      if (selected.length >= cap) return selected.slice(0, cap);
+      if (!selected.includes(video)) selected.push(video);
+    }
+  }
+  return selected.slice(0, cap);
+}
 
 const youtube: SourceDefinition = {
   key: "youtube",
@@ -416,22 +444,41 @@ const youtube: SourceDefinition = {
     const transcribeKey = config.agriIngestEmbeddingApiKey?.trim();
     if (!transcribeKey) throw new Error("AGRI_INGEST_EMBEDDING_API_KEY is required to transcribe public videos");
     const batch3 = ctx.youtubeBatch === 3;
-    const videos = await searchYoutube(config.youtubeApiKey, batch3 ? YOUTUBE_BATCH3_TERMS : YOUTUBE_TERMS, {
-      perTerm: batch3 ? 8 : 10,
-      publishedAfter: ctx.since,
-      channelId: batch3 ? undefined : DOA_KRUSHI_TV_CHANNEL_ID,
+    const batch4 = ctx.youtubeBatch === 4;
+    const filtered = batch3 || batch4;
+    const terms = batch4 ? YOUTUBE_BATCH4_TERMS : batch3 ? YOUTUBE_BATCH3_TERMS : YOUTUBE_TERMS;
+    const cap = batch4 ? YOUTUBE_BATCH4_CAP : batch3 ? YOUTUBE_BATCH3_CAP : YOUTUBE_RUN_CAP;
+    const videos = await searchYoutube(config.youtubeApiKey, terms, {
+      perTerm: batch4 ? 10 : batch3 ? 8 : 10,
+      // A gap-crop fill needs older videos; the weekly since-window would hide them.
+      publishedAfter: batch4 ? undefined : ctx.since,
+      channelId: filtered ? undefined : DOA_KRUSHI_TV_CHANNEL_ID,
+      // Batch 4 searches the gap-crop terms only. A channel-wide pass would fill the cap with other crops.
       channelIds: batch3 ? OFFICIAL_YOUTUBE_CHANNELS : undefined,
     });
     if (batch3) ctx.log(`youtube: batch 3 terms ${YOUTUBE_BATCH3_TERMS.join(", ")}; channels ${OFFICIAL_YOUTUBE_CHANNELS.join(", ")}`);
+    if (batch4) ctx.log(`youtube: batch 4 terms ${YOUTUBE_BATCH4_TERMS.join(", ")}`);
     const usable = videos.filter((video) => {
-      const reason = youtubeSkipReason(video) ?? (batch3 && !CULTIVATION_TITLE.test(video.title) ? "no cultivation topic in title" : undefined);
+      const crop = detectCrop(video.title) ?? detectCrop(video.description.replace(/https?:\/\/\S+|#\S+/g, " "));
+      const skip = youtubeSkipReason(video);
+      const reason = batch4
+        ? ((!BATCH4_TITLE.test(video.title) ? "no cultivation topic in title" : undefined)
+          ?? (/\bsprouts?\b|콩나물|豆芽/i.test(video.title) ? "sprout title" : undefined)
+          ?? (!(YOUTUBE_BATCH4_CROPS as readonly string[]).includes(crop ?? "") ? "crop outside batch 4" : undefined)
+          ?? (skip && skip !== "no agriculture topic in title" ? skip : undefined))
+        : skip ?? (batch3 && !CULTIVATION_TITLE.test(video.title) ? "no cultivation topic in title" : undefined);
       if (reason) ctx.log(`youtube: skipped ${video.id} — ${reason}`);
       return !reason;
     });
-    const selected = preferOfficialChannels(usable)
-      .filter((video) => !ctx.onlyUrl || video.url === ctx.onlyUrl)
-      .slice(0, Math.min(ctx.limit ?? (batch3 ? YOUTUBE_BATCH3_CAP : YOUTUBE_RUN_CAP), batch3 ? YOUTUBE_BATCH3_CAP : YOUTUBE_RUN_CAP));
+    const ranked = preferOfficialChannels(usable).filter((video) => !ctx.onlyUrl || video.url === ctx.onlyUrl);
+    const selected = batch4 ? takeBatch4(ranked, Math.min(ctx.limit ?? cap, cap)) : ranked.slice(0, Math.min(ctx.limit ?? cap, cap));
     ctx.log(`youtube: found ${videos.length}, rejected ${videos.length - usable.length}, eligible ${usable.length}, selected ${selected.length}`);
+    if (batch4) {
+      for (const video of selected) {
+        const crop = detectCrop(video.title) ?? detectCrop(video.description.replace(/https?:\/\/\S+|#\S+/g, " "));
+        ctx.log(`youtube: selected ${crop ?? "untagged"} — ${video.title}`);
+      }
+    }
     return selected.map((video): SourceDocument => ({
       url: video.url,
       title: video.title,

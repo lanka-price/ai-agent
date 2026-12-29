@@ -21,7 +21,7 @@ export interface IngestContext {
   dryRun: boolean;
   onlyUrl?: string;
   embeddingTextLimit?: number;
-  /** YouTube search batch. 3 searches the corrected cultivation terms and official channels. */
+  /** YouTube search batch. 3 searches the corrected cultivation terms and official channels. 4 searches the gap-crop terms. */
   youtubeBatch?: number;
   log: (message: string) => void;
 }

@@ -19,6 +19,7 @@ const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => sour
   --no-images          do not upload images
   --dry-run            parse and chunk only; nothing is embedded or written
   --youtube-batch 3    search the batch 3 cultivation terms and official channels
+  --youtube-batch 4    search the batch 4 gap-crop cultivation terms
   --health             log stale or never-succeeded sources and exit`;
 
 interface CliArgs {
@@ -63,7 +64,7 @@ function parseArgs(argv: string[]): CliArgs {
   }
   if (args.health) return args;
   if (!args.sources.length) throw new Error("--source is required");
-  if (args.youtubeBatch !== undefined && args.youtubeBatch !== 3) throw new Error("--youtube-batch must be 3");
+  if (args.youtubeBatch !== undefined && args.youtubeBatch !== 3 && args.youtubeBatch !== 4) throw new Error("--youtube-batch must be 3 or 4");
   if (args.youtubeBatch !== undefined && args.sources.some((source) => source !== "youtube")) {
     throw new Error("--youtube-batch requires --source youtube");
   }
