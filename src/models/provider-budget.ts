@@ -1,3 +1,4 @@
+import { bumpUsage } from "../admin/usage.js";
 import { config } from "../config/index.js";
 
 /**
@@ -41,10 +42,12 @@ export class ProviderCallBudget {
   public recordCall(): void {
     this.rollWindowIfNeeded();
     this.callsInWindow += 1;
+    bumpUsage(this.provider, "calls");
   }
 
   public recordOutcome(status: "succeeded" | "failed"): void {
     this.lastRequest = { status, at: new Date().toISOString() };
+    if (status === "failed") bumpUsage(this.provider, "errors");
   }
 
   public lastOutcome() {
