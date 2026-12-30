@@ -1,5 +1,4 @@
 import { GoogleGenAI } from "@google/genai";
-import { bumpUsage } from "../admin/usage.js";
 import { config } from "../config/index.js";
 
 /** Gemini vectors are 768-d (agri_documents.embedding before migration 73, embedding_gemini after). */
@@ -117,7 +116,7 @@ export class GeminiEmbedder implements Embedder {
   private readonly textBudget: TokenBudget;
   private readonly batchSize: number;
 
-  constructor(apiKey: string, public readonly model = "gemini-embedding-001", batchSize = GEMINI_MAX_BATCH, private readonly tokensPerMinute = 20_000, private readonly usageKey = "gemini-live") {
+  constructor(apiKey: string, public readonly model = "gemini-embedding-001", batchSize = GEMINI_MAX_BATCH, private readonly tokensPerMinute = 20_000) {
     this.client = new GoogleGenAI({ apiKey });
     this.batchSize = Math.min(Math.max(1, Math.floor(batchSize)), GEMINI_MAX_BATCH);
     this.budget = new TokenBudget(tokensPerMinute);
@@ -150,27 +149,17 @@ export class GeminiEmbedder implements Embedder {
 
   private async embed(texts: string[], taskType: string): Promise<number[][]> {
     if (!texts.length) return [];
-    let response;
-    try {
-      response = await withRetry(() => {
-        this.usage.requests += 1;
-        return this.client.models.embedContent({
-          model: this.model,
-          contents: texts,
-          config: { taskType, outputDimensionality: this.dimensions },
-        });
+    const response = await withRetry(() => {
+      this.usage.requests += 1;
+      return this.client.models.embedContent({
+        model: this.model,
+        contents: texts,
+        config: { taskType, outputDimensionality: this.dimensions },
       });
-    } catch (error) {
-      if (/429|RESOURCE_EXHAUSTED/i.test(error instanceof Error ? error.message : String(error))) bumpUsage(this.usageKey, "429");
-      throw error;
-    }
+    });
     const vectors = checked((response.embeddings ?? []).map((embedding) => unit(embedding.values ?? [])), texts.length, this.dimensions, this.provider);
-    const tokens = texts.reduce((sum, text) => sum + estimateTokens(text), 0);
     this.usage.texts += texts.length;
-    this.usage.tokens += tokens;
-    bumpUsage(this.usageKey, "texts", texts.length);
-    bumpUsage(this.usageKey, "tokens", tokens);
-    bumpUsage(this.usageKey, "requests", 1);
+    this.usage.tokens += texts.reduce((sum, text) => sum + estimateTokens(text), 0);
     return vectors;
   }
 }
@@ -255,18 +244,13 @@ export class CohereEmbedder implements Embedder {
       if (response?.ok) {
         const body = await response.json() as { embeddings?: { float?: number[][] }; meta?: { billed_units?: { input_tokens?: number } } };
         const vectors = checked(body.embeddings?.float ?? [], texts.length, this.dimensions, this.provider);
-        const tokens = body.meta?.billed_units?.input_tokens ?? texts.reduce((sum, text) => sum + estimateTokens(text), 0);
         this.usage.texts += texts.length;
-        this.usage.tokens += tokens;
-        bumpUsage("cohere", "texts", texts.length);
-        bumpUsage("cohere", "tokens", tokens);
-        bumpUsage("cohere", "requests", 1);
+        this.usage.tokens += body.meta?.billed_units?.input_tokens ?? texts.reduce((sum, text) => sum + estimateTokens(text), 0);
         return vectors;
       }
 
       const status = response?.status;
       if (status === 429) {
-        bumpUsage("cohere", "429");
         const detail = await response!.text().catch(() => "");
         // Trial keys have a monthly call cap; retrying cannot clear it.
         if (/month/i.test(detail)) throw new Error("EMBEDDING_DAILY_QUOTA: Cohere monthly call limit exhausted.");
@@ -299,8 +283,7 @@ export function createEmbedder(options: { provider?: string; apiKey?: string; mo
   if (provider === "google" || provider === "gemini") {
     const key = options.apiKey ?? config.embeddingApiKey ?? config.geminiApiKey;
     if (!key) throw new Error("EMBEDDING_PROVIDER_UNAVAILABLE: EMBEDDING_API_KEY or GEMINI_API_KEY is required.");
-    const usageKey = options.apiKey && options.apiKey === config.agriIngestEmbeddingApiKey ? "gemini-ingest" : "gemini-live";
-    return new GeminiEmbedder(key, options.model ?? config.agriEmbeddingModel, undefined, undefined, usageKey);
+    return new GeminiEmbedder(key, options.model ?? config.agriEmbeddingModel);
   }
   throw new Error(`EMBEDDING_PROVIDER_UNAVAILABLE: ${provider} has no agri corpus adapter; use gemini or cohere.`);
 }

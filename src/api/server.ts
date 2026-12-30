@@ -32,7 +32,6 @@ import { analyzeCropPhoto, CropPhotoRequestSchema, PHOTO_QUESTION, photoObservat
 import { publishAgentTasks } from "./agent-progress.js";
 import { toolGoal } from "../graphs/farmer/progress.js";
 import { lessonDetail, lessonDetailV2, listLessons, listLessonsV2, loadLessonRows, type LessonLevel, type LessonTrack } from "./lessons.js";
-import { mountAdmin } from "../admin/routes.js";
 import type { AgriLanguage } from "../ingestion/types.js";
 
 /** Resolves which provider/model would be used right now, without constructing a real client
@@ -90,7 +89,7 @@ app.use((req, res, next) => (req.path === "/api/ai/vision/crop" ? imageJsonParse
 // implementation of the same RateLimiter interface before running multiple instances.
 const rateLimiter = new InMemoryRateLimiter(60, 60_000);
 app.use((req, res, next) => {
-  if (req.path === "/health" || req.path === "/admin" || req.path.startsWith("/admin/")) return next();
+  if (req.path === "/health") return next();
   const key = req.ip || req.socket.remoteAddress || "unknown";
   const { count, limit } = rateLimiter.hit(key);
   res.setHeader("RateLimit-Limit", String(limit));
@@ -677,8 +676,6 @@ app.get("/health", async (req: Request, res: Response) => {
     timestamp: new Date().toISOString(),
   });
 });
-
-mountAdmin(app);
 
 app.use((err: unknown, req: Request, res: Response, _next: express.NextFunction) => {
   if ((err as { type?: string })?.type === "entity.too.large") {
