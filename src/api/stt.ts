@@ -1,5 +1,4 @@
 import { GoogleGenAI } from "@google/genai";
-import { bumpUsage } from "../admin/usage.js";
 import { config } from "../config/index.js";
 
 const ALLOWED = new Set(["audio/mp4", "audio/m4a", "audio/aac", "audio/mpeg", "audio/wav", "audio/webm", "audio/3gpp"]);
@@ -26,7 +25,6 @@ export async function transcribeSpeech(audioBase64: string, mimeType: string, la
   });
   const text = (response.text ?? "").trim();
   if (!text) throw new Error("STT_EMPTY");
-  bumpUsage("gemini-stt", "calls");
   // Gemini Flash audio is billed per second; 15 s of speech is the common clip. This is an estimate, not an invoice.
   return { text, provider: "gemini", model, estimatedUsd: 0.001 };
 }
