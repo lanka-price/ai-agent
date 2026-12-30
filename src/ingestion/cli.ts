@@ -160,8 +160,10 @@ async function main(): Promise<void> {
   }
   if (args.health) {
     const states = await new SupabaseAgriRepository().getStates();
-    warnForStaleSources(states, (details, message) => console.warn(JSON.stringify({ message, ...details })));
-    console.log(`health: checked ${states.length} sources`);
+    const unhealthy = warnForStaleSources(states, (details, message) => console.warn(JSON.stringify({ message, ...details })));
+    console.log(`health: checked ${states.length} sources, ${unhealthy} unhealthy`);
+    // The systemd unit shows as failed while a source needs attention.
+    if (unhealthy) process.exitCode = 1;
     return;
   }
   const results = await runIngestion(args);

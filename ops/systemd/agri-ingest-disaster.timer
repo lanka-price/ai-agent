@@ -1,0 +1,11 @@
+[Unit]
+Description=Disaster bulletin ingestion twice daily (00:00/12:00 UTC)
+
+[Timer]
+OnCalendar=*-*-* 00:00:00
+OnCalendar=*-*-* 12:00:00
+Persistent=true
+Unit=agri-ingest-disaster.service
+
+[Install]
+WantedBy=timers.target

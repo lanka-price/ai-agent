@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly agri source ingestion (Sunday 02:00 Asia/Colombo)
+
+[Timer]
+OnCalendar=Sat *-*-* 20:30:00
+Persistent=true
+Unit=agri-ingest-weekly.service
+
+[Install]
+WantedBy=timers.target

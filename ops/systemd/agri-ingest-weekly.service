@@ -1,0 +1,13 @@
+[Unit]
+Description=LankaPrice agri ingestion - weekly source set (incremental)
+# Same pipeline as the dormant Inngest agriWeeklyRefresh cron (Sunday 02:00
+# Asia/Colombo = Saturday 20:30 UTC). Incremental since last success.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+EnvironmentFile=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice/.env
+ExecStartPre=/bin/sh -c 'test -n "$AGRI_INGEST_EMBEDDING_API_KEY"'
+ExecStart=/usr/bin/node --max-old-space-size=512 dist/ingestion/cli.js --source weekly
+StandardOutput=append:/home/ubuntu/logs/agri-ingest-weekly.log
+StandardError=append:/home/ubuntu/logs/agri-ingest-weekly.log

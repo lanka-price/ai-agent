@@ -1,0 +1,13 @@
+[Unit]
+Description=LankaPrice agri ingestion - disaster bulletins (incremental)
+# Runs the same pipeline the (currently dormant) Inngest agriDisasterRefresh
+# cron would run: incremental disaster-source ingestion into agri_documents.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice
+EnvironmentFile=/home/ubuntu/Price2New/PriceIntelligence/LankaPrice/.env
+ExecStartPre=/bin/sh -c 'test -n "$AGRI_INGEST_EMBEDDING_API_KEY"'
+ExecStart=/usr/bin/node --max-old-space-size=384 dist/ingestion/cli.js --source disaster
+StandardOutput=append:/home/ubuntu/logs/agri-ingest-disaster.log
+StandardError=append:/home/ubuntu/logs/agri-ingest-disaster.log
