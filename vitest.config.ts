@@ -17,6 +17,8 @@ export default defineConfig({
   test: {
     env: {
       NODE_ENV: "test",
+      // With this on, the cleanup and persistence tests delete and write rows in the database named in .env.
+      PERSISTENT_SESSION_MEMORY_ENABLED: "false",
       ...(process.env.WEATHER_TEST_LIVE === "1"
         ? {}
         : { WEATHER_PROVIDER: "unconfigured", WEATHER_API_KEY: "" }),

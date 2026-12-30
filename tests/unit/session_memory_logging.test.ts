@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// The suite runs with persistence off; here the repository below is mocked, so nothing reaches a database.
+vi.hoisted(() => { process.env.PERSISTENT_SESSION_MEMORY_ENABLED = "true"; });
+
 // The production incident: the repository throws a plain PostgREST error object, and the warn
 // log rendered it as "[object Object]" — useless in production logs. The log must carry the
 // serialized error instead.
