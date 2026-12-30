@@ -12,6 +12,7 @@ import { agriRepository } from "../repositories/supabase_agri_repository.js";
 import { adminActor, requireAdmin } from "./auth.js";
 import { controlService, listJobs, runTimerJob, sourceKeys, spawnIngest, TIMER_JOBS, type TimerJobId } from "./jobs.js";
 import { audit, corpusStats, recentActions, usageToday } from "./store.js";
+import { listPushTokens, pushOverview, recordPush, sendExpoPush } from "../push/expo.js";
 
 const limiter = new InMemoryRateLimiter(30, 60_000);
 const adminDir = join(dirname(fileURLToPath(import.meta.url)), "../../admin");
@@ -100,6 +101,8 @@ async function overview() {
     },
     actions,
     timers: TIMER_JOBS.map((job) => job.id),
+    push: await pushOverview().catch(() => ({ tokens: 0, districts: {}, history: [] })),
+    autoPush: process.env.AUTO_PUSH_WARNINGS === "true",
   };
 }
 
@@ -235,6 +238,49 @@ export function mountAdmin(app: express.Express): void {
       res.json(done);
     } catch (error) {
       res.status(500).json({ error: "SERVICE_FAILED", message: error instanceof Error ? error.message : "failed" });
+    }
+  });
+
+  api.post("/push/test", async (req, res) => {
+    const body = z.object({ token: z.string().trim().min(10), title: z.string().trim().min(1).max(80).default("Lanka Price"), body: z.string().trim().min(1).max(180).default("Test notification") }).safeParse(req.body);
+    if (!body.success) {
+      res.status(400).json({ error: "INVALID_PUSH" });
+      return;
+    }
+    try {
+      const done = await withAudit("push.test", { token: body.data.token.slice(0, 24) }, async () => {
+        const result = await sendExpoPush([body.data.token], body.data.title, body.data.body);
+        await recordPush("test", null, body.data.title, body.data.body, undefined, result);
+        return result;
+      });
+      res.json(done);
+    } catch (error) {
+      res.status(500).json({ error: "PUSH_FAILED", message: error instanceof Error ? error.message : "failed" });
+    }
+  });
+
+  api.post("/push/send", async (req, res) => {
+    const body = z.object({
+      topic: z.string().trim().max(40).optional(),
+      title: z.string().trim().min(1).max(80),
+      body_si: z.string().trim().min(1).max(180),
+      url: z.string().url().optional(),
+      confirm: z.literal(true),
+    }).safeParse(req.body);
+    if (!body.success) {
+      res.status(400).json({ error: "CONFIRM_REQUIRED" });
+      return;
+    }
+    try {
+      const done = await withAudit("push.send", { topic: body.data.topic ?? "broadcast" }, async () => {
+        const tokens = await listPushTokens(body.data.topic);
+        const result = await sendExpoPush(tokens.map((row) => row.token), body.data.title, body.data.body_si, body.data.url);
+        await recordPush("broadcast", body.data.topic ?? "broadcast", body.data.title, body.data.body_si, body.data.url, result);
+        return result;
+      });
+      res.json(done);
+    } catch (error) {
+      res.status(500).json({ error: "PUSH_FAILED", message: error instanceof Error ? error.message : "failed" });
     }
   });
 

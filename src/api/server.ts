@@ -33,6 +33,8 @@ import { publishAgentTasks } from "./agent-progress.js";
 import { toolGoal } from "../graphs/farmer/progress.js";
 import { lessonDetail, lessonDetailV2, listLessons, listLessonsV2, loadLessonRows, type LessonLevel, type LessonTrack } from "./lessons.js";
 import { mountAdmin } from "../admin/routes.js";
+import { transcribeSpeech } from "./stt.js";
+import { registerPushToken } from "../push/expo.js";
 import type { AgriLanguage } from "../ingestion/types.js";
 
 /** Resolves which provider/model would be used right now, without constructing a real client
@@ -84,7 +86,7 @@ app.use(cors({
 // tight 256 KB default so the rest of the API stays protected from large bodies.
 const smallJsonParser = express.json({ limit: "256kb", strict: true });
 const imageJsonParser = express.json({ limit: "6mb", strict: true });
-app.use((req, res, next) => (req.path === "/api/ai/vision/crop" ? imageJsonParser(req, res, next) : smallJsonParser(req, res, next)));
+app.use((req, res, next) => (req.path === "/api/ai/vision/crop" || req.path === "/api/ai/stt" ? imageJsonParser(req, res, next) : smallJsonParser(req, res, next)));
 
 // SINGLE_INSTANCE_ONLY rate limiter (see rate-limiter.ts) — swap for a shared-store
 // implementation of the same RateLimiter interface before running multiple instances.
@@ -120,6 +122,7 @@ const publicAiLimiter = makeLimiter(config.publicAiRequestsPerMinute, 60_000);
 const publicResearchLimiter = makeLimiter(config.publicResearchRequestsPerHour, 3_600_000);
 const publicCropSessionLimiter = makeLimiter(config.publicCropSessionsPerHour, 3_600_000);
 const publicVisionLimiter = makeLimiter(config.publicVisionRequestsPerHour, 3_600_000);
+const publicSttLimiter = makeLimiter(10, 3_600_000);
 
 function perFeatureRateLimit(limiter: RateLimiter | SupabaseRateLimiter) {
   return async (req: Request, res: Response, next: express.NextFunction) => {
@@ -546,6 +549,46 @@ app.get("/api/ai/lessons/:id", resolveOptionalUser, async (req: Request, res: Re
     res.json(detail);
   } catch {
     res.status(503).json({ error: "LESSONS_UNAVAILABLE", requestId: res.locals.requestId });
+  }
+});
+
+const PushRegisterSchema = z.object({
+  token: z.string().trim().min(10).max(200),
+  platform: z.enum(["ios", "android", "web"]),
+  district: z.string().trim().max(40).optional(),
+  language: z.enum(["en", "si", "ta"]).optional(),
+});
+
+app.post("/api/ai/push/register", resolveOptionalUser, async (req: Request, res: Response) => {
+  try {
+    const body = PushRegisterSchema.parse(req.body);
+    await registerPushToken(body);
+    res.json({ registered: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    res.status(message === "INVALID_PUSH_TOKEN" || error instanceof z.ZodError ? 400 : 503).json({
+      error: message === "INVALID_PUSH_TOKEN" ? "INVALID_PUSH_TOKEN" : "PUSH_REGISTER_FAILED",
+      requestId: res.locals.requestId,
+    });
+  }
+});
+
+const SttBodySchema = z.object({
+  audioBase64: z.string().min(20).max(3_500_000),
+  mimeType: z.string().trim().min(5).max(40),
+  language: z.enum(["en", "si", "ta"]).default("si"),
+});
+
+app.post("/api/ai/stt", resolveOptionalUser, perFeatureRateLimit(publicSttLimiter), async (req: Request, res: Response) => {
+  try {
+    const body = SttBodySchema.parse(req.body);
+    res.json(await transcribeSpeech(body.audioBase64, body.mimeType, body.language));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (error instanceof z.ZodError || message === "INVALID_AUDIO") {
+      return res.status(400).json({ error: "INVALID_AUDIO", requestId: res.locals.requestId });
+    }
+    res.status(503).json({ error: message === "STT_EMPTY" ? "STT_EMPTY" : "STT_UNAVAILABLE", requestId: res.locals.requestId });
   }
 });
 

@@ -40,6 +40,8 @@ function render(data) {
     <pre>${JSON.stringify({ by_doc_type: corpus.by_doc_type, by_language: corpus.by_language, by_crop: corpus.by_crop, vectors: corpus.vectors }, null, 2)}</pre>`;
   document.getElementById("llm").innerHTML = `<pre>${JSON.stringify({ llm: data.llm, embeddings: data.embeddings, cohere: data.cohere }, null, 2)}</pre>`;
   document.getElementById("audit").innerHTML = table(data.actions || [], ["created_at", "actor", "action", "result"]);
+  document.getElementById("push").innerHTML = `<p>Tokens ${data.push?.tokens ?? 0}. Auto-push ${data.autoPush ? "on" : "off"}.</p><pre>${JSON.stringify(data.push?.districts ?? {}, null, 2)}</pre>`
+    + table(data.push?.history || [], ["created_at", "kind", "topic", "title", "sent", "failed"]);
 }
 
 async function refresh() {
@@ -73,6 +75,16 @@ document.body.addEventListener("click", async (event) => {
       if (!confirm("Stop the API? The farmer app will go down.")) return;
       if (!confirm("Confirm again: stop lankaprice-agent now?")) return;
       await api("/service/stop", { method: "POST", body: JSON.stringify({ confirm: true, confirmAgain: true }) });
+    } else if (button.id === "push-test") {
+      await api("/push/test", { method: "POST", body: JSON.stringify({ token: document.getElementById("push-token").value.trim() }) });
+    } else if (button.id === "push-send") {
+      if (!confirm("Send this notification to registered devices?")) return;
+      await api("/push/send", { method: "POST", body: JSON.stringify({
+        confirm: true,
+        topic: document.getElementById("push-topic").value.trim() || undefined,
+        title: document.getElementById("push-title").value.trim(),
+        body_si: document.getElementById("push-body").value.trim(),
+      }) });
     } else if (button.id === "reembed") {
       const key = document.getElementById("reembed-source").value;
       const reason = document.getElementById("reembed-reason").value.trim();

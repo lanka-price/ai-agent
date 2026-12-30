@@ -6,6 +6,7 @@ import { SOURCES, findSource } from "./sources.js";
 import { SupabaseAgriRepository } from "../repositories/supabase_agri_repository.js";
 import { ingestDailyTextCap, pacificQuotaDay, remainingEmbeddingTexts, textsRecordedToday, usedEmbeddingTexts } from "./quota.js";
 import { warnForStaleSources } from "./health.js";
+import { maybeAutoPushWarnings } from "../push/expo.js";
 
 const USAGE = `Usage: npm run ingest -- --source <${SOURCES.map((source) => source.key).join("|")}|weekly|all> [options]
 
@@ -165,6 +166,9 @@ async function main(): Promise<void> {
     return;
   }
   const results = await runIngestion(args);
+  if (!args.dryRun && results.some((result) => result.source === "disaster" && result.totals.inserted > 0)) {
+    await maybeAutoPushWarnings().catch((error) => console.warn(`auto-push: ${error instanceof Error ? error.message : error}`));
+  }
   for (const result of results) {
     const t = result.totals;
     console.log(`[${result.source}] discovered ${result.discovered}, processed ${result.processed}, skipped ${result.skipped}, failed ${result.failed}; chunks ${t.chunks}, ${args.dryRun ? "would insert" : "inserted"} ${t.inserted}, unchanged ${t.unchanged}, deleted ${t.deleted}, images ${t.images}`);
