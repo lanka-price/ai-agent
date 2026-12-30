@@ -6,7 +6,8 @@ const enabled = Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_PUBLISH
 
 describe.runIf(enabled)("real Supabase price reads (read-only)", () => {
   it("sees the substantial production price dataset", async () => {
-    const { count, error } = await getSupabasePublicClient().from("price").select("id", { count: "exact", head: true });
+    // Planner estimate: an exact count of the whole table can pass the 3 s anonymous limit on the free server.
+    const { count, error } = await getSupabasePublicClient().from("price").select("id", { count: "planned", head: true });
     expect(error).toBeNull();
     // Threshold reflects the clean dataset after the 2026-12-11 quarantine of 242,130 synthetic-signature
     // HARTI rows (price had 505,264 rows afterwards). Raise it again when the verified re-parse restores rows.
@@ -43,8 +44,8 @@ describe.runIf(enabled)("real Supabase price reads (read-only)", () => {
 
   it("computes real coverage without loading price rows", async () => {
     const coverage = await agricultureDataService.getAvailableDataCoverage("Tomato");
-    // Tomato record count after quarantine (27,275 clean rows at 2026-12-11).
-    expect(coverage.recordCount).toBeGreaterThan(20_000);
+    // 16,239 real tomato rows at 2026-12-30, after 12,666 constant HARTI retail placeholders were removed.
+    expect(coverage.recordCount).toBeGreaterThan(15_000);
     expect(coverage.earliestDate).toBe("2015-06-22");
     expect(coverage.availableSources).toEqual(expect.arrayContaining(["HARTI", "CBSL"]));
     expect(coverage.availableMarkets.length).toBeGreaterThan(10);
