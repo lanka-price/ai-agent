@@ -201,6 +201,7 @@ export const AnswerResponseSchema = z.object({
     note: z.string(),
   })).optional(),
   limitations: z.array(z.string()).optional(),
+  followUp: z.string().max(300).optional(),
   usedTools: z.array(z.string()).optional(),
   report: z.array(z.object({
     type: z.enum(["text", "metric", "table", "evidence", "image", "video", "warning"]),

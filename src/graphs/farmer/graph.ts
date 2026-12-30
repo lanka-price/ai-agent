@@ -750,6 +750,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
           content: text,
           verifiedClaims: bag.claims,
           limitations,
+          ...(bag.presented.followUp ? { followUp: bag.presented.followUp } : {}),
           usedTools: [...new Set(bag.toolTrace)],
           evidence: bag.evidence,
           sources: [],

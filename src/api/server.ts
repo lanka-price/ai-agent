@@ -32,6 +32,7 @@ import { analyzeCropPhoto, CropPhotoRequestSchema, PHOTO_QUESTION, photoObservat
 import { publishAgentTasks } from "./agent-progress.js";
 import { toolGoal } from "../graphs/farmer/progress.js";
 import { lessonDetail, lessonDetailV2, listLessons, listLessonsV2, loadLessonRows, type LessonLevel, type LessonTrack } from "./lessons.js";
+import { getNewsFeed, resolveNewsQuery } from "./news.js";
 import type { AgriLanguage } from "../ingestion/types.js";
 
 /** Resolves which provider/model would be used right now, without constructing a real client
@@ -545,6 +546,22 @@ app.get("/api/ai/lessons/:id", resolveOptionalUser, async (req: Request, res: Re
     res.json(detail);
   } catch {
     res.status(503).json({ error: "LESSONS_UNAVAILABLE", requestId: res.locals.requestId });
+  }
+});
+
+const newsLimiter = makeLimiter(60, 60_000);
+app.get("/api/ai/news", resolveOptionalUser, async (req: Request, res: Response) => {
+  const key = req.ip || req.socket.remoteAddress || "unknown";
+  const { count, limit } = newsLimiter.hit(key);
+  res.setHeader("RateLimit-Limit", String(limit));
+  res.setHeader("RateLimit-Remaining", String(Math.max(0, limit - count)));
+  if (count > limit) return res.status(429).json({ error: "RATE_LIMITED", requestId: res.locals.requestId });
+  const query = resolveNewsQuery(req.query.language, req.query.district);
+  if ("error" in query) return res.status(400).json({ error: query.error, requestId: res.locals.requestId });
+  try {
+    res.json(await getNewsFeed(query));
+  } catch {
+    res.status(503).json({ error: "NEWS_UNAVAILABLE", requestId: res.locals.requestId });
   }
 });
 

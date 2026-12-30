@@ -231,6 +231,26 @@ export class SupabaseAgriRepository {
     return (data ?? []).map((row) => ({ id: Number(row.id), contentHash: String(row.content_hash), metadata: row.metadata as AgriChunkMetadata }));
   }
 
+  /** Newest disaster bulletins. Callers still drop expired ones with warningIsActive. */
+  public async warningRows(): Promise<Array<{ id: number; content: string; metadata: AgriChunkMetadata }>> {
+    const { data, error } = await this.client.from("agri_documents")
+      .select("id,content,metadata").eq("metadata->>doc_type", "disaster_warning")
+      .order("id", { ascending: false }).limit(PAGE);
+    if (error) failed("AGRI_READ_FAILED", error);
+    return (data ?? []).map((row) => ({ id: Number(row.id), content: String(row.content), metadata: row.metadata as AgriChunkMetadata }));
+  }
+
+  /** Newest guide and video chunks, used to list freshly ingested corpus items. */
+  public async freshCorpusRows(limit = 80, language?: string): Promise<Array<{ id: number; content: string; metadata: AgriChunkMetadata }>> {
+    let query = this.client.from("agri_documents")
+      .select("id,content,metadata")
+      .in("metadata->>doc_type", ["guide", "video_transcript", "product_guide"]);
+    if (language) query = query.eq("metadata->>language", language);
+    const { data, error } = await query.order("id", { ascending: false }).limit(limit);
+    if (error) failed("AGRI_READ_FAILED", error);
+    return (data ?? []).map((row) => ({ id: Number(row.id), content: String(row.content), metadata: row.metadata as AgriChunkMetadata }));
+  }
+
   /** Disaster bulletins of the given event types that have not expired, newest first. */
   public async disasterEvents(eventTypes: string[]): Promise<Array<{ id: number; content: string; metadata: AgriChunkMetadata }>> {
     const { data, error } = await this.client.from("agri_documents")
