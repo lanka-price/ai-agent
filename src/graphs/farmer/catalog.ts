@@ -10,8 +10,8 @@ export const toolCatalog: FarmerToolSpec[] = [
   {
     name: "get_current_price",
     group: "MARKET",
-    description: "Observed wholesale price for one crop at one market. Use for a rupee figure. Never estimate.",
-    schema: z.object({ commodity, market: market.optional() }),
+    description: "Observed price for one crop at one market: wholesale unless priceType is retail. Use for a rupee figure. Never estimate.",
+    schema: z.object({ commodity, market: market.optional(), priceType: z.enum(["wholesale", "retail"]).optional() }),
   },
   {
     name: "get_price_history",

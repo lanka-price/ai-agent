@@ -10,6 +10,7 @@ import { cultivationReply, dedupeSentences, observedWeatherReply, shouldReplaceC
 import { isPriceReasonQuestion, priceMovementSummary, priceMovementTarget, type PriceMovement } from "./price-movement.js";
 import { spokenPriceAnalysis } from "./analysis-answer.js";
 import { applyPriceFocus, priceFollowup, recallFocus, rememberFocus, resolveFocus, type ResolvedFocus } from "./conversation.js";
+import { askForecastCrop, forecastAnswer, forecastTarget, isForecastQuestion, noForecastAnswer, type PriceForecast } from "./price-forecast.js";
 import { emitProgress, toolGoal } from "./progress.js";
 import { FARMER_SYSTEM_PROMPT, farmerUserMessage } from "./prompt.js";
 import { explicitPriceTarget } from "./references.js";
@@ -227,7 +228,7 @@ function focusFor(input: FarmerInput): ResolvedFocus {
 function intentFor(bag: RunBag): Intent {
   if (bag.lane === "deterministic") return "PRICE_LOOKUP";
   if (bag.toolTrace.includes("investigate_crop_problem") || bag.toolTrace.includes("read_crop_guide") || bag.executed.some((record) => record.name === "analyze_photo")) return "CROP_INVESTIGATION";
-  if (bag.toolTrace.includes("get_market_statistics")) return "PRICE_EXPLANATION";
+  if (bag.nodeTrace.includes("forecast_price") || bag.toolTrace.includes("get_market_statistics")) return "PRICE_EXPLANATION";
   if (bag.toolTrace.some((name) => name.includes("price") || name.startsWith("compare_"))) return "PRICE_EXPLANATION";
   return "GENERAL_AGRICULTURE";
 }
@@ -292,7 +293,8 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
   };
   const exact = explicitPriceTarget(input.message, input.screen);
   const followup = priceFollowup(input.message, initial.focus);
-  const priceReason = isPriceReasonQuestion(input.message, Boolean(input.screen?.commodityName || recallFocus(input.sessionId).commodity));
+  const forecast = isForecastQuestion(input);
+  const priceReason = !forecast && isPriceReasonQuestion(input.message, Boolean(input.screen?.commodityName || recallFocus(input.sessionId).commodity));
   const priceTask = input.understanding?.task === "price_lookup" || input.understanding?.task === "price_comparison";
   // The case the farmer is working on: carried over when this message answers a question or adds to it.
   const priorCase = recallCase(input.sessionId);
@@ -467,6 +469,37 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       bag.claims = [{ ...priceClaim(movement), matchedEvidenceIds: [`price:${movement.priceRowId}`] }];
       bag.evidence = bag.executed.flatMap((record) => (record.envelope.evidenceRefs ?? []).map((id) => ({ id, source: record.name, note: record.envelope.status })));
       bag.stopReason = cause ? "documented_price_driver" : "price_driver_unconfirmed";
+      return { bag };
+    })
+    .addNode("forecast_price", async (state) => {
+      const bag = state.bag;
+      bag.nodeTrace.push("forecast_price");
+      const target = forecastTarget(input);
+      bag.focus = { ...bag.focus, commodity: target.commodity, market: target.market };
+      if (!target.commodity) {
+        const { message, options } = askForecastCrop(language);
+        bag.terminal = ClarificationResponseSchema.parse({
+          type: "clarification", language, entityType: "commodity", query: input.message, message,
+          options: options.map((label, index) => ({ id: `option_${index + 1}`, label })), actions: [],
+        });
+        bag.stopReason = "forecast_subject_required";
+        return { bag };
+      }
+      const tool = "get_price_forecast";
+      const args = { commodity: target.commodity, ...(target.market ? { market: target.market } : {}) };
+      const task = { id: tool, type: tool, goal: toolGoal(tool, args, language) };
+      bag.tasks = emitProgress(input.runId, [{ ...task, status: "running" }], "tool.started", { tool });
+      const envelope = await deps.tools.call(tool, args, { prior: [], language, budgets, webSearches: 0, fetches: 0 });
+      const ok = envelope.status === "OK";
+      bag.executed = [{ id: tool, name: tool, args, envelope }];
+      bag.toolTrace = [tool];
+      bag.tasks = emitProgress(input.runId, [{ ...task, status: ok ? "complete" : envelope.status === "ERROR" ? "failed" : "skipped" }], "tool.completed", { tool, status: envelope.status });
+      bag.evidence = (envelope.evidenceRefs ?? []).map((id) => ({ id, source: tool, note: envelope.status }));
+      bag.terminal = AnswerResponseSchema.parse({
+        type: "answer", language, usedTools: [tool], evidence: bag.evidence,
+        content: ok ? forecastAnswer(envelope.data as PriceForecast, language) : noForecastAnswer({ commodity: target.commodity, market: target.market }, language, envelope.status === "ERROR"),
+      });
+      bag.stopReason = ok ? "forecast_answered" : "forecast_unavailable";
       return { bag };
     })
     .addNode("select_capabilities", async (state) => {
@@ -812,13 +845,15 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
       return { bag };
     })
     .addEdge(START, "prepare_request")
-    .addConditionalEdges("prepare_request", () => (priceReason ? "movement" : exact || followup ? "deterministic" : "select"), {
+    .addConditionalEdges("prepare_request", () => (forecast ? "forecast" : priceReason ? "movement" : exact || followup ? "deterministic" : "select"), {
       deterministic: "deterministic_execute",
       select: "select_capabilities",
       movement: "explain_price_movement",
+      forecast: "forecast_price",
     })
     .addEdge("deterministic_execute", "compose_response")
     .addEdge("explain_price_movement", "compose_response")
+    .addEdge("forecast_price", "compose_response")
     .addEdge("select_capabilities", "agent")
     // "agent" sends the model back to itself once when a reply arrived empty and it is asked again.
     .addConditionalEdges("agent", (state) => state.bag.route, { tools: "execute_tools", verify: "verify", agent: "agent" })
@@ -830,7 +865,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
   const result = await compiled.invoke({ bag: initial });
   const bag = result.bag;
   // The conversation on a research case is kept so the next turn starts from what is already known.
-  if (input.sessionId && bag.lane === "agent" && !priceReason && !priceTask) {
+  if (input.sessionId && bag.lane === "agent" && !forecast && !priceReason && !priceTask) {
     const worked = openCase(input.sessionId, language, input.understanding, !research) ?? undefined;
     if (worked) {
       noteFarmer(worked, input.message);
@@ -849,7 +884,7 @@ export async function runFarmerAgent(input: FarmerInput, deps: FarmerDeps): Prom
     crop: cultivated ? blank(input.understanding?.crop) || blank(input.understanding?.commodity) : undefined,
     market: cultivated ? undefined : bag.focus.market,
     location: locatedName(bag.executed) || blank(input.understanding?.location),
-    task: input.understanding?.task ?? (exact ? "price_lookup" : followup || priceReason ? "price_comparison" : undefined),
+    task: forecast ? "price_forecast" : input.understanding?.task ?? (exact ? "price_lookup" : followup || priceReason ? "price_comparison" : undefined),
     observation: isPriceFacts(price) ? price : undefined,
   });
   const response = bag.terminal ?? AnswerResponseSchema.parse({

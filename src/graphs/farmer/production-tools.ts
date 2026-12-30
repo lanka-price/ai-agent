@@ -11,6 +11,7 @@ import { classifySourceUrl } from "../../ingestion/source-policy.js";
 import { classificationFromPercentile } from "./price-position.js";
 import { readPriceMovement, type PriceMovement } from "./price-movement.js";
 import { guideCrop, guideResult, readCropGuide } from "./official-guides.js";
+import { readPriceForecast } from "./price-forecast.js";
 import { researchPriceDrivers } from "./price-drivers.js";
 import { ShortLivedCache } from "../../services/research-cache.js";
 import { researchCropProblem } from "./crop-research.js";
@@ -114,12 +115,15 @@ type ObservedSeries = {
   marketName: string;
 };
 
-async function observedSeries(commodity: string, market: string, anchor?: ToolContext["priceObservation"]): Promise<ObservedSeries | undefined> {
+async function observedSeries(commodity: string, market: string, anchor?: ToolContext["priceObservation"], priceType = "wholesale"): Promise<ObservedSeries | undefined> {
   if (anchor?.productName === commodity && anchor.marketName === market && anchor.priceType) {
     return { ...anchor, observedDate: anchor.observedDate ?? anchor.date, priceType: anchor.priceType };
   }
   const found = await agricultureDataService.getCurrentPrice({ productId: commodity, marketId: market });
-  const options = found.data ? [found.data] : found.observations ?? [];
+  const all = found.data ? [found.data] : found.observations ?? [];
+  // Some markets publish only one kind of price; the answer always names the kind it used.
+  const matching = all.filter((option) => option.priceType === priceType);
+  const options = matching.length ? matching : all;
   if (!options.length) return undefined;
   let chosen = options[0];
   if (options.length > 1) {
@@ -197,6 +201,8 @@ export const productionTools: FarmerTools = {
           const guide = crop ? await readCropGuide(crop, ctx.language, fetcher) : undefined;
           return { ...guideResult(guide, args, ctx.language), meta: { tool: name, latencyMs: Date.now() - started } };
         }
+        case "get_price_forecast":
+          return await readPriceForecast({ commodity: String(args.commodity), market: typeof args.market === "string" ? args.market : undefined });
         case "get_price_movement":
           return await readPriceMovement({
             commodity: String(args.commodity), market: String(args.market),
@@ -221,7 +227,7 @@ export const productionTools: FarmerTools = {
         }
         case "get_current_price": {
           const marketName = typeof args.market === "string" ? args.market : "Dambulla";
-          const series = await observedSeries(String(args.commodity), marketName);
+          const series = await observedSeries(String(args.commodity), marketName, undefined, args.priceType === "retail" ? "retail" : "wholesale");
           const result = await agricultureDataService.getCurrentPrice({
             productId: String(args.commodity),
             marketId: marketName,

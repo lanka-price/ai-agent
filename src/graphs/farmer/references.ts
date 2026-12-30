@@ -48,7 +48,9 @@ export function isExplicitCurrentPrice(message: string, screen?: ScreenContext):
   return screenContextApplies(question) && Boolean(screen?.commodityName);
 }
 
-export function explicitPriceTarget(message: string, screen?: ScreenContext): { commodity: string; market: string } | undefined {
+const RETAIL = /\bretail\b|සිල්ලර|சில்லறை/i;
+
+export function explicitPriceTarget(message: string, screen?: ScreenContext): { commodity: string; market: string; priceType?: "retail" } | undefined {
   if (!isExplicitCurrentPrice(message, screen)) return undefined;
   const named = spotCommodity(message);
   const commodity = named ?? (screenContextApplies(message) ? screen?.commodityName : undefined);
@@ -56,5 +58,5 @@ export function explicitPriceTarget(message: string, screen?: ScreenContext): { 
   const namedMarket = spotMarket(message);
   if (!namedMarket && /\b(?:at|in)\s+\p{L}/iu.test(message)) return undefined;
   const market = namedMarket ?? screen?.marketName ?? "Dambulla";
-  return { commodity, market };
+  return { commodity, market, ...(RETAIL.test(message) ? { priceType: "retail" as const } : {}) };
 }

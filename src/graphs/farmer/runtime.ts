@@ -8,6 +8,7 @@ import { priceFollowup, recallFocus, resolveFocus } from "./conversation.js";
 import { runFarmerAgent } from "./graph.js";
 import { productionTools } from "./production-tools.js";
 import { findSituationFallback } from "./warning-fallback.js";
+import { isForecastQuestion } from "./price-forecast.js";
 import { isPriceReasonQuestion } from "./price-movement.js";
 import { explicitPriceTarget, spotCommodity } from "./references.js";
 import { answersPendingQuestion, recallCase, type AnswerLanguage } from "./research-case.js";
@@ -157,16 +158,17 @@ export async function handleFarmerQuery(input: FarmerInput): Promise<FarmerOutpu
   let request = scriptLanguage ? { ...input, language: scriptLanguage as "si" | "ta" } : input;
   let judgeEvidence: ReturnType<typeof judgeWith> | undefined;
   const focus = resolveFocus(input.message, input.screen, input.sessionId);
-  const priceReason = isPriceReasonQuestion(input.message, Boolean(input.screen?.commodityName || recallFocus(input.sessionId).commodity));
-  if (priceReason && !scriptLanguage && /\b(?:mila|wadi|wedi|ganan)\b/i.test(input.message)) {
+  const forecast = isForecastQuestion(input);
+  const priceReason = !forecast && isPriceReasonQuestion(input.message, Boolean(input.screen?.commodityName || recallFocus(input.sessionId).commodity));
+  if ((priceReason || forecast) && !scriptLanguage && /\b(?:mila|wadi|wedi|ganan|heta|wikun\w*)\b/i.test(input.message)) {
     request = { ...request, language: "si" };
   }
   const pendingCase = recallCase(input.sessionId);
-  if (answersPendingQuestion(pendingCase, input.message) && !explicitPriceTarget(input.message, input.screen) && pendingCase) {
+  if (!forecast && answersPendingQuestion(pendingCase, input.message) && !explicitPriceTarget(input.message, input.screen) && pendingCase) {
     // A tapped option or a short reply answers the question the assistant asked. It is not a new question to interpret.
     const language: AnswerLanguage = scriptLanguage ?? pendingCase.language;
     request = { ...input, language, understanding: pendingCase.understanding };
-  } else if (!priceReason && !explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
+  } else if (!forecast && !priceReason && !explicitPriceTarget(input.message, input.screen) && !priceFollowup(input.message, focus)) {
     const fallback = obviousCropProblem(input) ?? photoProblem(input);
     if (fallback && spotCommodity(input.message) && !/\b(?:price|mila|cost|wholesale|retail)\b|මිල|விலை/i.test(input.message)) {
       request = { ...input, understanding: fallback, language: answerLanguage(fallback, input.language ?? "en") };

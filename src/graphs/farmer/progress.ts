@@ -19,6 +19,11 @@ const GOAL: Record<string, { en: string; si: string; ta: string }> = {
     si: "ඔබ එවූ ඡායාරූපය බලමින්",
     ta: "நீங்கள் அனுப்பிய படம் பார்க்கப்படுகிறது",
   },
+  get_price_forecast: {
+    en: "Checking the price forecast and its reasons",
+    si: "මිල ඇස්තමේන්තුව සහ හේතු බලමින් පවතී",
+    ta: "விலைக் கணிப்பையும் காரணங்களையும் பார்க்கிறோம்",
+  },
   verify_relation: {
     en: "Checking that each relationship comes from one record",
     si: "සෑම සම්බන්ධයක්ම එක් වාර්තාවකින් එනවාද කියා පරීක්ෂා කරමින් පවතී",

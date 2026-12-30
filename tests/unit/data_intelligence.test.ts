@@ -89,8 +89,8 @@ describe("Historical Data Intelligence & Database Tools", () => {
     expect(coverage.sources).toContain("HARTI");
     expect(coverage.earliestDate).toBe("2015-06-22");
     expect(coverage.latestDate).toMatch(/^2026-/);
-    // Clean tomato rows after the 2026-12-11 quarantine (27,275); HARTI history is pending re-parse.
-    expect(coverage.recordCount).toBeGreaterThan(20_000);
+    // 16,239 real tomato rows at 2026-12-30, after 12,666 constant HARTI retail placeholders were removed.
+    expect(coverage.recordCount).toBeGreaterThan(15_000);
   });
 
   it("LangChain database tools parse inputs and execute seamlessly", async () => {
