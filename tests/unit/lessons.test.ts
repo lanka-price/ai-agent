@@ -140,5 +140,27 @@ describe("lessons", () => {
     spy.mockRestore();
     clearLessonCache();
   });
+
+  it("shares one load, then serves expired rows while refreshing and after a failed refresh", async () => {
+    clearLessonCache();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    const spy = vi.spyOn(agriRepository, "lessonRows")
+      .mockResolvedValueOnce([row(1, "Old.", { crop: "paddy" })])
+      .mockRejectedValueOnce(new Error("db down"))
+      .mockResolvedValueOnce([row(1, "Old.", { crop: "paddy" }), row(2, "New.", { crop: "paddy" })]);
+    const [first, second] = await Promise.all([loadLessonRows(), loadLessonRows()]);
+    expect(first).toBe(second);
+    expect(spy).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(16 * 60 * 1000);
+    expect(await loadLessonRows()).toBe(first);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await loadLessonRows()).toBe(first);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await loadLessonRows()).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(3);
+    spy.mockRestore();
+    clock.mockRestore();
+    clearLessonCache();
+  });
 });
 

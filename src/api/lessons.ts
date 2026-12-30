@@ -1,6 +1,7 @@
 import { detectCrop } from "../ingestion/crops.js";
 import { LESSON_TOPICS, textbookGrade, type LessonTopic } from "../ingestion/textbook-chapters.js";
 import type { AgriChunkMetadata, AgriDocType, AgriLanguage } from "../ingestion/types.js";
+import { logger } from "../observability/logger.js";
 import { agriRepository } from "../repositories/supabase_agri_repository.js";
 import { displayLessonChunks, displayLessonText, stripLeadingGlossary } from "./lesson-display.js";
 
@@ -76,9 +77,11 @@ const TOPIC_ID = /^topic\.[a-z0-9-]+\.(10|11)\.\d{2}\.(si|ta|en)$/;
 const TOPIC_SET = new Set<string>(LESSON_TOPICS);
 
 let cache: { at: number; rows: LessonRow[] } | undefined;
+let loading: Promise<LessonRow[]> | undefined;
 
 export function clearLessonCache(): void {
   cache = undefined;
+  loading = undefined;
 }
 
 /** Grade 10-11 is basic, Grade 12-13 is advanced. A crop guide with no school grade is basic. */
@@ -316,9 +319,16 @@ export function lessonDetailV2(rows: LessonRow[], id: string): LessonV2Detail | 
   };
 }
 
+/** Reading every lesson chunk takes seconds, so expired rows are served while one shared refresh runs. */
 export async function loadLessonRows(): Promise<LessonRow[]> {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.rows;
-  const rows = await agriRepository.lessonRows();
-  cache = { at: Date.now(), rows };
-  return rows;
+  loading ??= agriRepository.lessonRows()
+    .then((rows) => {
+      cache = { at: Date.now(), rows };
+      return rows;
+    })
+    .finally(() => { loading = undefined; });
+  if (!cache) return loading;
+  loading.catch((error) => logger.warn({ error: String(error) }, "Lesson refresh failed; serving the previous lessons"));
+  return cache.rows;
 }
